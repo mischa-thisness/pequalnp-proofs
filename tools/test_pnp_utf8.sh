@@ -9,10 +9,14 @@
 # Offline: gh, lake and git's network verbs are stubs, the desk is loopback, the stop check reads a missing local path.
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"; t="$(mktemp -d)"; srv=; trap 'kill $srv 2>/dev/null || true; wait $srv 2>/dev/null || true; rm -rf "$t"' EXIT
-locale -a 2>/dev/null | grep -x 'en_US.ISO8859-1' >/dev/null || { echo "SKIPPED: no en_US.ISO8859-1 locale here to stand for a legacy code page"; exit 1; }
+# A machine without that locale cannot run this test: it says SKIPPED and exits 77 (not 1: nothing failed), which
+# tools/test-all.sh counts as a skip. glibc lists the locale as en_US.iso88591, macOS as en_US.ISO8859-1.
+locale -a 2>/dev/null | tr 'A-Z' 'a-z' | tr -d '-' | grep -x 'en_us.iso88591' >/dev/null || { echo "SKIPPED: no en_US.ISO8859-1 locale here to stand for a legacy code page (Debian/Ubuntu: sudo locale-gen en_US en_US.UTF-8)"; exit 77; }
 mkdir -p "$t/bin" "$t/www"; printf '#!/bin/sh\necho tester\n' > "$t/bin/gh"; printf '#!/bin/sh\ntrue\n' > "$t/bin/lake"
-port=$((20000 + RANDOM % 20000)); (cd "$t/www" && exec python3 -m http.server "$port" --bind 127.0.0.1 >/dev/null 2>&1) & srv=$!
-for _ in $(seq 50); do curl -s "http://127.0.0.1:$port/" >/dev/null && break; sleep 0.1; done
+# The server binds port 0, so the system picks a free port, and writes the port it got: no guessed port, no clash.
+(cd "$t/www" && exec python3 -c 'import os, pathlib, sys, http.server as h; s = h.ThreadingHTTPServer(("127.0.0.1", 0), h.SimpleHTTPRequestHandler); p = sys.argv[1]; pathlib.Path(p + ".tmp").write_text(str(s.server_address[1])); os.replace(p + ".tmp", p); s.serve_forever()' "$t/port" >/dev/null 2>&1) & srv=$!
+for _ in $(seq 100); do [ -s "$t/port" ] && break; sleep 0.1; done
+[ -s "$t/port" ] || { echo "FAIL: the test server did not start"; exit 1; }; port="$(cat "$t/port")"
 export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t GIT_ALLOW_PROTOCOL=file
 export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="url.$t/no-host.git.insteadOf" GIT_CONFIG_VALUE_0="https://github.com/open-goat/pequalnp-proofs.git"
 mkdir -p "$t/up"; git -C "$t/up" init -q -b main; echo r > "$t/up/README"; mkdir -p "$t/up/lean/PEqualNP/Outside"; echo x > "$t/up/lean/PEqualNP/Outside/L_x_9.lean"; git -C "$t/up" add -A; git -C "$t/up" commit -qm base

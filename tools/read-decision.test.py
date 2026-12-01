@@ -4,7 +4,7 @@
 tools/read-decision.py (the decision) and tools/read-receipt.sh (the receipt), on fixtures written here by the team.
 No outside file is ever read. Exit 0 all hold, 1 not.
 """
-import hashlib, json, os, subprocess, sys, tempfile, unittest
+import atexit, hashlib, json, os, shutil, subprocess, sys, tempfile, unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__)); BASE = os.path.dirname(HERE)
 RD = os.path.join(HERE, 'read-decision.py'); RS = os.path.join(HERE, 'read-receipt.sh')
@@ -12,6 +12,12 @@ TESTED = '14e091786ec2ade38a6eddc8541bc4ac3b62ef11'; OTHER = '0' * 40
 HEAD = 'import Mathlib\nimport PEqualNP.Defs\n\nnamespace PEqualNP.Outside\n\n'
 TAIL = '\ntheorem L_x_1 : True := trivial\n\nend PEqualNP.Outside\n'
 VOCAB = json.loads(subprocess.run([sys.executable, '-I', RD, '--vocab'], capture_output=True, text=True).stdout)
+
+MADE = []   # every temporary folder a test makes is removed when the run ends, pass or fail
+atexit.register(lambda: [shutil.rmtree(d, ignore_errors=True) for d in MADE])
+
+def mkdtemp():
+    MADE.append(tempfile.mkdtemp()); return MADE[-1]
 
 def run(body, judge=TESTED, raw=None):
     with tempfile.TemporaryDirectory() as d:
@@ -98,7 +104,7 @@ PRODUCERS = ('.github/workflows/authoritative.yml', '.github/scripts/outside-gua
 class Receipt(unittest.TestCase):
     """tools/read-receipt.sh: the check record, the parse status, the closed check of the parse's line, the receipt line."""
     def setUp(self):
-        self.d = tempfile.mkdtemp(); self.f = os.path.join(self.d, 'proof.lean')
+        self.d = mkdtemp(); self.f = os.path.join(self.d, 'proof.lean')
         put(self.f, HEAD + 'theorem a : 1 = 1 := rfl\n' + TAIL); os.chmod(self.f, 0o444)
         self.blob = subprocess.run(['git', 'hash-object', self.f], capture_output=True, text=True).stdout.strip()
         self.sha = hashlib.sha256(open(self.f, 'rb').read()).hexdigest()
@@ -181,7 +187,7 @@ class RecordBlock(unittest.TestCase):
         b = next(i for i, l in enumerate(w) if l.strip() == '# RECORD BLOCK END')
         return '\n'.join(l[10:] for l in w[a:b + 1])
     def run_tail(self, read, out=None, fake_jq=False):
-        d = tempfile.mkdtemp(); os.makedirs(f'{d}/in')
+        d = mkdtemp(); os.makedirs(f'{d}/in')
         put(f'{d}/in/pr.head', 'c' * 40); put(f'{d}/in/pr.blob', 'b' * 40); put(f'{d}/in/gap.kind', 'check')
         put(f'{d}/checker.out', 'MANIFEST {"lemma":"L-x-1"}\nACCEPTED (check) fine\n')
         path = os.environ['PATH']
@@ -215,7 +221,7 @@ class RecordBlock(unittest.TestCase):
         self.assertTrue(record.startswith('record='))
         self.assertEqual(json.loads(record[len('record='):])['verdict'], 'ACCEPTED')
     def test_a_failed_write_or_jq_keeps_the_exit_and_leaves_no_record(self):
-        r, _ = self.run_tail('on', out=tempfile.mkdtemp()); self.assertEqual((r.returncode, r.stdout), (0, ''))   # the output path is a folder
+        r, _ = self.run_tail('on', out=mkdtemp()); self.assertEqual((r.returncode, r.stdout), (0, ''))   # the output path is a folder
         r, _ = self.run_tail('on', out='/nonexistent/dir/out'); self.assertEqual((r.returncode, r.stdout), (0, ''))
         r, rec = self.run_tail('on', fake_jq=True); self.assertEqual((r.returncode, r.stdout, rec), (0, '', ''))
 
@@ -223,7 +229,7 @@ class Sandbox(unittest.TestCase):
     """What can be checked off Linux: the sandbox refuses bad arguments before it does anything, and the workflow wires
     the parse status, the clean environment and the jail as reviewed. The boundary itself is the hosted fixture run."""
     def test_refuses_bad_arguments(self):
-        for args in ([], ['/nonexistent', TESTED], [tempfile.mkdtemp(), 'nope']):
+        for args in ([], ['/nonexistent', TESTED], [mkdtemp(), 'nope']):
             with self.subTest(args=args):
                 self.assertEqual(subprocess.run(['sh', os.path.join(HERE, 'read-sandbox.sh'), *args], capture_output=True).returncode, 2)
     def test_workflow_wiring(self):

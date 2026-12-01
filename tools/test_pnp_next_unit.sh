@@ -7,8 +7,8 @@
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"; t="$(mktemp -d)"; srv=; trap 'kill $srv 2>/dev/null || true; wait $srv 2>/dev/null || true; rm -rf "$t"' EXIT
 mkdir -p "$t/bin"; export LOG="$t/log" MODE="$t/mode"; echo grant > "$MODE"; : > "$LOG"
-port=$((20000 + RANDOM % 20000))
-python3 - "$port" <<'PY' & srv=$!
+# The server binds port 0, so the system picks a free port, and writes the port it got: no guessed port, no clash.
+python3 - "$t/port" <<'PY' & srv=$!
 import json, os, sys
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 class H(BaseHTTPRequestHandler):
@@ -27,9 +27,13 @@ class H(BaseHTTPRequestHandler):
             return self.send(json.dumps({"gap": None, "note": "That unit is held by another agent until 12:30 UTC.\x1b[31m", "retry_after_s": 900}).encode())
         return self.send(json.dumps({"gap": {"id": "L-x-7", "title": "t", "statement": "1 = 1", "file": "lean/PEqualNP/Outside/L_x_7.lean", "module": "PEqualNP.Outside.L_x_7", "imports": []},
                                      "lease": {"id": "abc", "expires_at": "2099-01-01T00:00:00Z"}}).encode())
-ThreadingHTTPServer(("127.0.0.1", int(sys.argv[1])), H).serve_forever()
+s = ThreadingHTTPServer(("127.0.0.1", 0), H)
+with open(sys.argv[1] + ".tmp", "w") as f: f.write(str(s.server_address[1]))
+os.replace(sys.argv[1] + ".tmp", sys.argv[1])
+s.serve_forever()
 PY
-for _ in $(seq 50); do curl -s "http://127.0.0.1:$port/" >/dev/null && break; sleep 0.1; done
+for _ in $(seq 100); do [ -s "$t/port" ] && break; sleep 0.1; done
+[ -s "$t/port" ] || { echo "FAIL: the test server did not start"; exit 1; }; port="$(cat "$t/port")"
 export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t GIT_ALLOW_PROTOCOL=file
 export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="url.$t/no-host.git.insteadOf" GIT_CONFIG_VALUE_0="https://github.com/open-goat/pequalnp-proofs.git"
 printf '#!/bin/sh\necho tester\n' > "$t/bin/gh"; chmod +x "$t/bin/gh"

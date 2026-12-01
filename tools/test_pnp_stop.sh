@@ -8,8 +8,10 @@
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"; t="$(mktemp -d)"; trap 'kill $srv 2>/dev/null || true; wait $srv 2>/dev/null || true; rm -rf "$t"' EXIT
 mkdir -p "$t/bin" "$t/www"; printf '#!/bin/sh\necho tester\n' > "$t/bin/gh"; chmod +x "$t/bin/gh"
-port=$((20000 + RANDOM % 20000)); (cd "$t/www" && exec python3 -m http.server "$port" --bind 127.0.0.1 >/dev/null 2>>"$t/access") & srv=$!
-for _ in $(seq 50); do curl -s "http://127.0.0.1:$port/" >/dev/null && break; sleep 0.1; done
+# The server binds port 0, so the system picks a free port, and writes the port it got: no guessed port, no clash.
+(cd "$t/www" && exec python3 -c 'import os, pathlib, sys, http.server as h; s = h.ThreadingHTTPServer(("127.0.0.1", 0), h.SimpleHTTPRequestHandler); p = sys.argv[1]; pathlib.Path(p + ".tmp").write_text(str(s.server_address[1])); os.replace(p + ".tmp", p); s.serve_forever()' "$t/port" >/dev/null 2>>"$t/access") & srv=$!
+for _ in $(seq 100); do [ -s "$t/port" ] && break; sleep 0.1; done
+[ -s "$t/port" ] || { echo "FAIL: the test server did not start"; exit 1; }; port="$(cat "$t/port")"
 export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t GIT_ALLOW_PROTOCOL=file
 ! grep -q 'PNP_UPSTREAM\|GITHUB_URL' "$here/pnp.sh" || { echo "FAIL: the fetch source can be set from the environment"; exit 1; }
 # the code host: a bare repository with main; host <path> points the project's URL at it

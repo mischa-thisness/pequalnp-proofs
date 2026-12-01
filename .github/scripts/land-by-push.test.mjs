@@ -3,11 +3,14 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, writeFileSync, mkdirSync } from 'node:fs';
+import { mkdtempSync as mkdtemp, rmSync, writeFileSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { run, parseList, checkCommitText, reserved, LeftOut, MAX_ENTRIES, pushStatus, MAX_TRIES, pushKind, remoteRejected, RETRY_REMOTE_REJECTED_IF_MAIN_MOVED, MAX_REMOTE_RETRIES } from './land-by-push.mjs';
 
+// Every temporary folder a test here makes is removed when this file's run ends, pass or fail.
+const made = []; process.on('exit', () => { for (const d of made) rmSync(d, { recursive: true, force: true }); });
+const mkdtempSync = (prefix) => { const d = mkdtemp(prefix); made.push(d); return d; };
 process.env.LAND_TEST_FILE_TRANSPORT = '1';
 const ENV = { PATH: '/usr/bin:/bin', GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', LC_ALL: 'C' };
 const ID = (name = 'Some One', email = 'someone@users.noreply.example') => ({ GIT_AUTHOR_NAME: name, GIT_AUTHOR_EMAIL: email, GIT_COMMITTER_NAME: name, GIT_COMMITTER_EMAIL: email, GIT_AUTHOR_DATE: '1700000000 +0000', GIT_COMMITTER_DATE: '1700000000 +0000' });
@@ -297,7 +300,7 @@ test('the list itself: shape refused whole', () => {
 // its settings, which shows it ran), and a file of the same name that only imports it is a FAULT, never a silent 0.
 {
   const { spawnSync } = await import('node:child_process');
-  const { mkdtempSync, symlinkSync, writeFileSync, mkdirSync } = await import('node:fs');
+  const { symlinkSync, writeFileSync, mkdirSync } = await import('node:fs');
   const { tmpdir } = await import('node:os'); const { join } = await import('node:path');
   const LBP = new URL('./land-by-push.mjs', import.meta.url).pathname;
   const env = { PATH: process.env.PATH, HOME: process.env.HOME };

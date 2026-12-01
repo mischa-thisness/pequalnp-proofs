@@ -18,6 +18,8 @@
 # Prints one PASS or FAIL line per check, then "DIAGNOSTIC: PASS (<n> checks)" or "DIAGNOSTIC: FAIL (<k> of <n>)"; exit 0 or 1.
 set -u
 B=$(cd "$1" && pwd); T="$B/tools"; WD=$(mktemp -d); n=0; bad=0
+# The work folder goes when the script ends, however it ends (a jail in it may hold files of another account).
+trap 'rm -rf "$WD" 2>/dev/null || sudo -n rm -rf "$WD" 2>/dev/null || true' EXIT
 judge=$(git -C "$B" rev-parse HEAD:tools/check-lean.mjs)
 ok() { n=$((n + 1)); if [ "$1" = yes ]; then echo "PASS $2"; else echo "FAIL $2"; bad=$((bad + 1)); fi; }
 is() { if eval "$1" > /dev/null 2>&1; then echo yes; else echo no; fi; }

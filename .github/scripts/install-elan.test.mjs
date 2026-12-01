@@ -15,6 +15,9 @@ const script = readFileSync(new URL('./install-elan.sh', import.meta.url), 'utf8
 const workflow = readFileSync(new URL('../workflows/authoritative.yml', import.meta.url), 'utf8');
 
 function setup() {
+  // The real tar, wherever this machine keeps it (/usr/bin/tar on Linux and macOS, /bin/tar elsewhere): the recording
+  // stub stands before it on PATH, so it is named by its full path.
+  const TAR = execFileSync('/bin/sh', ['-c', 'command -v tar'], { encoding: 'utf8' }).trim();
   const d = mkdtempSync(join(tmpdir(), 'pnp-elan-'));
   const swap = (s, a, b) => { assert.ok(s.includes(a), `install-elan.sh no longer has: ${a}`); return s.replace(a, b); };
   let s = swap(script, 'arch=$(uname -m)\n', 'arch=x86_64\n');
@@ -24,13 +27,13 @@ function setup() {
   mkdirSync(join(d, 'src'));
   writeFileSync(join(d, 'src', 'elan-init'), `#!/bin/sh\nmkdir -p "$ELAN_HOME/bin"\nprintf '#!/bin/sh\\necho "$*" >> "$ELAN_HOME/elan.log"\\n' > "$ELAN_HOME/bin/elan"\nchmod +x "$ELAN_HOME/bin/elan"\necho "init $*" > "$ELAN_HOME/init.log"\n`);
   chmodSync(join(d, 'src', 'elan-init'), 0o755);
-  execFileSync('/usr/bin/tar', ['-czf', join(d, 'asset.tar.gz'), '-C', join(d, 'src'), 'elan-init']);
+  execFileSync(TAR, ['-czf', join(d, 'asset.tar.gz'), '-C', join(d, 'src'), 'elan-init']);
   // stub curl: counts its calls; the first FAIL_FIRST calls fail with 56, then it writes the asset to -o.
   mkdirSync(join(d, 'bin'));
   writeFileSync(join(d, 'bin', 'curl'), `#!/bin/sh\nn=$(( $(cat "${d}/curl.n" 2>/dev/null || echo 0) + 1 )); echo $n > "${d}/curl.n"\n` +
     `while [ $# -gt 0 ]; do [ "$1" = -o ] && out=$2; last=$1; shift; done\necho "$last" >> "${d}/curl.urls"\n` +
     `[ "$n" -le "$FAIL_FIRST" ] && { echo "curl: (56) Connection died" >&2; exit 56; }\ncp "${d}/asset.tar.gz" "$out"\n`);
-  writeFileSync(join(d, 'bin', 'tar'), `#!/bin/sh\necho "$*" >> "${d}/tar.calls"\nexec /usr/bin/tar "$@"\n`);
+  writeFileSync(join(d, 'bin', 'tar'), `#!/bin/sh\necho "$*" >> "${d}/tar.calls"\nexec "${TAR}" "$@"\n`);
   chmodSync(join(d, 'bin', 'curl'), 0o755); chmodSync(join(d, 'bin', 'tar'), 0o755);
   const good = createHash('sha256').update(readFileSync(join(d, 'asset.tar.gz'))).digest('hex');
   const run = (sha, failFirst = 0) => spawnSync('/bin/sh', [join(d, 'install.sh'), 'v4.4.0', sha, join(d, 'home'), 'leanprover/lean4:v4.0.0'],

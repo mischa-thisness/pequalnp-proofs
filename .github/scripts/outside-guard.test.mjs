@@ -275,9 +275,12 @@ test('reduce: an R_ module of 4 digits is not an outside module', () => {
 });
 // The command line: the kind travels to the imports and closure commands too.
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, writeFileSync as wf } from 'node:fs';
+import { mkdtempSync as mkdtemp, readFileSync, rmSync, writeFileSync as wf } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join as pj } from 'node:path';
+// Every temporary folder a test here makes is removed when this file's run ends, pass or fail.
+const made = []; process.on('exit', () => { for (const d of made) rmSync(d, { recursive: true, force: true }); });
+const mkdtempSync = (prefix) => { const d = mkdtemp(prefix); made.push(d); return d; };
 const GUARD = new URL('./outside-guard.mjs', import.meta.url).pathname;
 const cli = (...args) => spawnSync(process.execPath, [GUARD, ...args], { encoding: 'utf8' });
 test('reduce cli: gap with kind reduce writes gap.kind reduce; without reductions it is refused', () => {

@@ -6,7 +6,9 @@
 # page), with the python3 on PATH and with the stock /usr/bin/python3 when there is one.
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"; t="$(mktemp -d)"; trap 'rm -rf "$t"' EXIT
-locale -a 2>/dev/null | grep -x 'en_US.ISO8859-1' >/dev/null || { echo "SKIPPED: no en_US.ISO8859-1 locale here to stand for a legacy code page"; exit 1; }
+# A machine without that locale cannot run this test: it says SKIPPED and exits 77 (not 1: nothing failed), which
+# tools/test-all.sh counts as a skip. glibc lists the locale as en_US.iso88591, macOS as en_US.ISO8859-1.
+locale -a 2>/dev/null | tr 'A-Z' 'a-z' | tr -d '-' | grep -x 'en_us.iso88591' >/dev/null || { echo "SKIPPED: no en_US.ISO8859-1 locale here to stand for a legacy code page (Debian/Ubuntu: sudo locale-gen en_US en_US.UTF-8)"; exit 77; }
 printf 'p cnf 2 4\n1 2 0\n1 -2 0\n-1 2 0\n-1 -2 0\n' > "$t/f.cnf"; printf '5 1 0 1 2 0\n6 0 5 3 4 0\n' > "$t/p.lrat"
 sed 's/$/\r/' "$t/f.cnf" > "$t/crlf.cnf"; sed 's/$/\r/' "$t/p.lrat" > "$t/crlf.lrat"
 FX='x ⟨0, by decide⟩ && !x ⟨1, by decide⟩'

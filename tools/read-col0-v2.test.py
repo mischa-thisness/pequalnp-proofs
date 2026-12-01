@@ -285,6 +285,11 @@ class Release(unittest.TestCase):
 
 class ProductionIdentity(unittest.TestCase):
     def test_production_blobs_match_origin_main(self):
+        # This check is for a branch that may change only the manual diagnostic. A branch that changes the tooling on
+        # purpose says so with PNP_TOOLING_CHANGE=1 (tools/test-all.sh --tooling-change; the tests workflow on a pull
+        # request): the check is then reported as skipped, by name, never silently passed.
+        if os.environ.get('PNP_TOOLING_CHANGE') == '1':
+            self.skipTest('PNP_TOOLING_CHANGE=1: this branch changes the tooling on purpose')
         root = TOOLS.parent
 
         def git(*args):
