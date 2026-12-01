@@ -3,6 +3,10 @@
 *.olean
 *.ilean
 
+# Python bytecode left by the test suites
+__pycache__/
+*.pyc
+
 # OS and editors
 .DS_Store
 .vscode/

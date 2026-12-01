@@ -82,6 +82,24 @@ The description of a pull request is not read. Neither are its title, its commen
 commit messages. Only the one file is used, and only the checker judges it. Put nothing there
 that you need anyone to see.
 
+## Changing the tooling
+
+Everything above is about proof files. A change to `tools/`, `.github/` or the checker is a different kind of
+pull request: it needs an approval from an owner named in `.github/CODEOWNERS`, and it must keep the test suites
+passing. One command runs all of them (Linux or macOS; on Windows use WSL2), offline, against local stubs:
+
+    bash tools/test-all.sh --tooling-change
+
+It runs the `node --test` suites under `.github/scripts/` and `tools/`, the Python suites `tools/*.test.py` and the
+shell suites `tools/test_pnp_*.sh`, and ends with one summary line of passed, failed and skipped suites. A suite
+that cannot run on your machine is reported as SKIP, not as a failure: the two locale tests need the
+`en_US.ISO8859-1` locale (Debian or Ubuntu: `sudo locale-gen en_US en_US.UTF-8`). `--tooling-change` skips, by
+name, the one test that requires `tools/` and `.github/` to equal `origin/main`; leave it out on a branch that is
+not meant to touch them. `bash tools/test-all.sh --help` lists the other options.
+
+The same command runs on every pull request and push to `main` that touches those paths
+(`.github/workflows/tests.yml`), with `--strict`, where a skipped suite counts as a failure.
+
 ## Words
 
 A lemma here is "checked". Please do not describe a proof in any other terms in this
