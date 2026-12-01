@@ -778,6 +778,8 @@ case "$CAUSE" in
 esac
 case "${1:-help}" in
 setup)
+  # LINUX OR MACOS ONLY: the checker and the build scripts are POSIX and do not run under Git Bash, MSYS2 or Cygwin.
+  case "$(uname -s 2>/dev/null || true)" in MINGW*|MSYS*|CYGWIN*) echo "pnp runs on Linux or macOS; on Windows use WSL2 (clone your fork inside WSL and run tools/pnp.sh setup there)" >&2; exit 1;; esac
   need git "https://git-scm.com"; need curl "curl"; need python3 "python 3"
   need gh "the GitHub CLI, https://cli.github.com, then: gh auth login"
   need lake "Lean: install elan from https://github.com/leanprover/elan"

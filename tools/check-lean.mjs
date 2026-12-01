@@ -79,6 +79,11 @@ const reject = (cls, msg) => { out(`REJECTED (${cls}): ${msg}`); process.exit(1)
 process.on('uncaughtException', (e) => fault(`the checker stopped on an error of its own: ${e?.message ?? e}`));
 const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex');
 
+// LINUX OR MACOS ONLY. The checker starts POSIX shell scripts (tools/bin/lake, tools/build.sh), reads the verifier as
+// lean/.lake/build/bin/checklemma and reads /proc and cgroup counters. On native Windows it stops here with a fault,
+// before anything is built: a fault says nothing about the proof.
+if (process.platform === 'win32') fault('the checker runs on Linux or macOS; on Windows use WSL2 (clone the repository inside WSL). Nothing was judged.');
+
 const [file, statement, kind = 'check'] = process.argv.slice(2);
 if (!file || !statement) fault('usage: node tools/check-lean.mjs <lean file> <statement file> [check|refute|reduce]');
 if (kind !== 'check' && kind !== 'refute' && kind !== 'reduce') fault(`kind must be check, refute or reduce, got "${kind}"`);

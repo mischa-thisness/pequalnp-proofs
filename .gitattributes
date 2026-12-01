@@ -1,0 +1,23 @@
+# Line endings. Every hand-written file below is LF in the repository and must be LF in the working tree on every
+# machine, whatever core.autocrlf says: a script with CRLF does not run under sh or bash, the tests compare bytes,
+# and tools/check-lean.mjs hashes the working-tree bytes of Lean sources for its MANIFEST line.
+*.sh            text eol=lf
+*.mjs           text eol=lf
+*.py            text eol=lf
+*.yml           text eol=lf
+*.toml          text eol=lf
+*.json          text eol=lf
+*.lean          text eol=lf
+*.md            text eol=lf
+*.txt           text eol=lf
+*.expected      text eol=lf
+tools/bin/*     text eol=lf
+lean/lean-toolchain text eol=lf
+.gitattributes  text eol=lf
+.gitignore      text eol=lf
+.github/CODEOWNERS text eol=lf
+
+# The proofs sent in by outside agents are data, recorded by the sha256 of their bytes. Several hundred of them were
+# landed with CRLF or mixed line ends. They are never converted, in either direction: this line must stay LAST so
+# that it overrides the patterns above.
+lean/PEqualNP/Outside/** -text

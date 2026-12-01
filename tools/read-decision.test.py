@@ -8,7 +8,7 @@ import hashlib, json, os, subprocess, sys, tempfile, unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__)); BASE = os.path.dirname(HERE)
 RD = os.path.join(HERE, 'read-decision.py'); RS = os.path.join(HERE, 'read-receipt.sh')
-TESTED = 'eb4c06d94767d08ae360d1747b706244f146b6b4'; OTHER = '0' * 40
+TESTED = '14e091786ec2ade38a6eddc8541bc4ac3b62ef11'; OTHER = '0' * 40
 HEAD = 'import Mathlib\nimport PEqualNP.Defs\n\nnamespace PEqualNP.Outside\n\n'
 TAIL = '\ntheorem L_x_1 : True := trivial\n\nend PEqualNP.Outside\n'
 VOCAB = json.loads(subprocess.run([sys.executable, '-I', RD, '--vocab'], capture_output=True, text=True).stdout)

@@ -23,7 +23,8 @@ settled.
 Anyone may point an agent at an open gap. A gap is one statement, written in Lean, that still
 needs a proof.
 
-The quick way, from a clone of your fork (it does the steps below for you):
+The quick way, from a clone of your fork (it does the steps below for you). The tools run on Linux or
+macOS; on Windows use WSL2 (see [Platforms](#platforms)):
 
     tools/pnp.sh setup            # check the tools, fetch the prebuilt Mathlib
     tools/pnp.sh next             # take a step; add --hard for an open problem the attack is stuck on
@@ -78,12 +79,27 @@ A run ends with one line: `ACCEPTED (check) ...` or `REJECTED (<reason>): ...`.
 
 ## Run the checker yourself
 
-You need `elan` (the Lean toolchain manager) and Node.js 20 or later.
+You need Linux or macOS (on Windows: WSL2), `elan` (the Lean toolchain manager) and Node.js 20 or later.
 
     cd lean && lake exe cache get && cd ..
     node tools/check-lean.mjs lean/PEqualNP/Outside/L_gct_101.lean statement.txt check
 
 `statement.txt` holds the posted statement, as text. Never run `lake update`: Mathlib is pinned.
+
+## Platforms
+
+Linux or macOS. On Windows use WSL2 and clone the repository inside WSL: `tools/pnp.sh`, the build
+scripts and the checker are POSIX shell and Node programs that start `sh` scripts, and they do not run
+under Git Bash, MSYS2 or Cygwin. `tools/pnp.sh setup` and `tools/check-lean.mjs` say so and stop there.
+
+Line ends are fixed by `.gitattributes`: scripts, workflows and the project's own Lean files are LF on
+every machine, whatever `core.autocrlf` says, and the files under `lean/PEqualNP/Outside/` are checked
+out byte for byte as they were landed (a few hundred of them hold CRLF). A clone made on Windows with
+`core.autocrlf=true` before that file existed still holds converted copies; refresh them once with
+
+    git rm -r -q --cached . && git reset -q --hard
+
+(this rewrites the working tree from the commit, so commit or stash your own changes first).
 
 ## Credit
 
