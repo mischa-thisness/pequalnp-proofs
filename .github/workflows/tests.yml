@@ -1,0 +1,79 @@
+# THE TEST SUITES OF THE TOOLING, run by themselves on every pull request and every push to main that touches the
+# tooling. The other workflows here start only by dispatch and judge proofs; none of them runs a test. This one judges
+# nothing and lands nothing: it runs tools/test-all.sh (the node, Python and shell suites, offline, on local stubs)
+# and fails when a suite fails.
+#
+# WHAT IT MAY TOUCH. It reads the repository and nothing else: contents: read, no secret, no variable, no environment,
+# no write of any kind. On a pull request from a fork it runs that fork's test code, as any test job does, with a
+# read-only token and nothing to steal. A pull request that only adds a proof under lean/PEqualNP/Outside/ does not
+# match the paths below, so it never starts this job.
+#
+# The checkout is done with git, as in the other workflows here (no third-party action), sparse and without blobs
+# it does not need: the 40,000 files under lean/PEqualNP/Outside/ are left out. The repository is public, so the fetch
+# carries no credential.
+name: tests
+
+on:
+  pull_request:
+    paths: &tooling
+      - 'tools/**'
+      - '.github/**'
+      - 'notes/data/lrat-link/**'
+      - 'lean/CheckLemma.lean'
+      - 'lean/lakefile.toml'
+      - 'lean/lake-manifest.json'
+      - 'lean/lean-toolchain'
+      - '.gitattributes'
+  push:
+    branches: [main]
+    paths: *tooling
+
+permissions:
+  contents: read
+
+# A newer push to the same pull request or branch replaces the run in progress.
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  suites:
+    # Pinned by version, as the checking workflow is.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Check out the tree, without the outside proofs
+        run: |
+          set -eu
+          git init -q .
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          git config remote.origin.promisor true
+          git sparse-checkout set --no-cone '/*' '!/lean/PEqualNP/Outside/*'
+          git fetch -q --no-tags --filter=blob:none --depth 1 origin "$GITHUB_SHA"
+          git checkout -q --detach FETCH_HEAD
+          # No script may arrive with CRLF line ends (.gitattributes): one would pass on a Windows clone and fail here.
+          if git ls-files --eol -- . ':!lean/PEqualNP/Outside' | grep -E '^i/(crlf|mixed)'; then
+            echo "::error::the files listed above are committed with CRLF or mixed line ends; commit them with LF"; exit 1
+          fi
+      - name: Install the legacy locale two tests stand on
+        run: |
+          set -eu
+          # tools/test_pnp_utf8.sh and notes/data/lrat-link/test_genrow_utf8.sh need en_US.ISO8859-1 (a real legacy
+          # default) beside en_US.UTF-8. On Ubuntu the plain name en_US is the ISO-8859-1 locale.
+          sudo locale-gen en_US en_US.UTF-8 > /dev/null
+          locale -a | tr 'A-Z' 'a-z' | tr -d '-' | grep -x 'en_us.iso88591' > /dev/null \
+            || { echo "::error::the en_US.ISO8859-1 locale is still missing after locale-gen"; locale -a; exit 1; }
+      - name: Run every suite
+        run: |
+          set -eu
+          node --version; python3 --version; git --version
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            # A pull request that reaches this job changes the tooling on purpose: the one test that requires
+            # tools/ and .github/ to equal origin/main is skipped by name (tools/read-col0-v2.test.py).
+            flag=--tooling-change
+          else
+            # A push to main: this commit IS main, and that test holds by construction.
+            git update-ref refs/remotes/origin/main HEAD; flag=
+          fi
+          # --strict: with the locale installed nothing may be skipped here.
+          bash tools/test-all.sh --strict $flag
