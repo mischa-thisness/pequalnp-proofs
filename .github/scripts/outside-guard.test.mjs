@@ -818,3 +818,63 @@ import { parseLsTree, checkPr as checkPrLs } from './outside-guard.mjs';
     }
   });
 }
+
+// A BASE CHECKOUT WITHOUT THE OUTSIDE FILES (PERF-4, 2026-12): the check job writes only .github/ and tools/ before the
+// pr guard, then the project without lean/PEqualNP/Outside/, then the listed outside sources. In a git checkout the
+// number and closure modes read what main holds under Outside/ from the commit, never from the (short) folder on disk.
+{
+  const genv = { ...process.env, GIT_CONFIG_NOSYSTEM: '1', GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@example.invalid', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@example.invalid' };
+  const g = (cwd, ...args) => { const r = spawnSync('git', args, { cwd, encoding: 'utf8', env: genv }); assert.equal(r.status, 0, `git ${args.join(' ')}: ${r.stderr}`); return r.stdout.trim(); };
+  const O = (n) => `lean/PEqualNP/Outside/${n}`;
+  const sparseBase = () => {
+    const d = mkdtempSync(pj(tmpdir(), 'sparse-base-')); const b = pj(d, 'base');
+    mkdirSync(pj(b, 'lean', 'PEqualNP', 'Outside'), { recursive: true }); mkdirSync(pj(b, 'lean', 'PEqualNP', 'Gct'), { recursive: true });
+    g(d, 'init', '-q', b);
+    wf(pj(b, 'lean', 'PEqualNP', 'Gct', 'A.lean'), 'import Mathlib\n');
+    wf(pj(b, O('L_x_2.lean')), 'import Mathlib\nimport PEqualNP.Gct.A\ntheorem PEqualNP.Outside.L_x_2 : True := trivial\n');
+    wf(pj(b, O('R_meta_4013_1.lean')), 'x\n');
+    g(b, 'add', '.');
+    // a link on main, as a commit can hold one on any platform: mode 120000
+    const target = spawnSync('git', ['hash-object', '-w', '--stdin'], { cwd: b, input: 'L_x_2.lean', encoding: 'utf8', env: genv }).stdout.trim();
+    g(b, 'update-index', '--add', '--cacheinfo', `120000,${target},${O('L_x_3.lean')}`);
+    g(b, 'commit', '-qm', 'base');
+    g(b, 'sparse-checkout', 'set', '--no-cone', '/*', '!/lean/PEqualNP/Outside/*');
+    assert.throws(() => readFileSync(pj(b, O('L_x_2.lean'))), 'the outside files are still on disk');
+    wf(pj(d, 'open.json'), '[]');
+    return { d, b };
+  };
+  test('sparse base: the number mode lists main\'s outside files from the commit, not from the empty folder', () => {
+    const { d, b } = sparseBase();
+    const taken = cli('number', O('R_meta_4013_1.lean'), b, pj(d, 'open.json'), '20');
+    assert.equal(taken.status, 1, taken.stdout + taken.stderr); assert.match(taken.stdout, /^REFUSED: the reduction number 1 of this step is already a file on main/);
+    const free = cli('number', O('R_meta_4013_2.lean'), b, pj(d, 'open.json'), '20');
+    assert.equal(free.stdout.trimEnd().split('\n').at(-1), 'GUARD OK: number', free.stdout + free.stderr);
+  });
+  test('sparse base: the closure mode reads a listed outside module from the commit; a link on main is still refused', () => {
+    const { d, b } = sparseBase(); mkdirSync(pj(d, 'out'));
+    wf(pj(d, 'imports.json'), JSON.stringify(['PEqualNP.Outside.L_x_2']));
+    const r = cli('closure', b, pj(d, 'imports.json'), O('L_x_9.lean'), pj(d, 'out'), 'check');
+    assert.equal(r.stdout.trimEnd().split('\n').at(-1), 'GUARD OK: closure', r.stdout + r.stderr);
+    assert.equal(readFileSync(pj(d, 'out', 'outside-sources.txt'), 'utf8'), `base/${O('L_x_2.lean')}\n`);
+    assert.equal(readFileSync(pj(d, 'out', 'base-imports.txt'), 'utf8'), 'PEqualNP.Gct.A\n');
+    for (const [m, why] of [['PEqualNP.Outside.L_x_3', /not a plain file of the base tree/], ['PEqualNP.Outside.L_x_8', /not a plain file of the base tree/]]) {
+      wf(pj(d, 'imports.json'), JSON.stringify([m]));
+      const x = cli('closure', b, pj(d, 'imports.json'), O('L_x_9.lean'), pj(d, 'out'), 'check');
+      assert.equal(x.status, 1, x.stdout + x.stderr); assert.match(x.stdout, why);
+    }
+  });
+  test('the check job checks the base out blobless and sparse, widens it after the pr guard, and writes only the listed outside sources', () => {
+    const w = readFileSync(new URL('../workflows/authoritative.yml', import.meta.url), 'utf8');
+    const check = w.slice(0, w.indexOf('\n  read:\n')), read = w.slice(w.indexOf('\n  read:\n'));
+    for (const [n, job] of [['check', check], ['read', read]]) {
+      assert.doesNotMatch(job, /git -C "\$W\/base" fetch -q --depth 1 "https:/, `${n}: a full checkout of the base is still made`);
+      assert.match(job, /sparse-checkout set --no-cone '\/\.github\/' '\/tools\/'\n\s+git -C "\$W\/base" fetch -q --no-tags --filter=blob:none --depth 1 origin "\$GITHUB_SHA"/, `${n}: the base is not blobless and sparse`);
+    }
+    const at = (s) => { const i = check.indexOf(s); assert.ok(i > 0, `missing: ${s}`); return i; };
+    assert.ok(at('guard pr "$W/api/pr.json"') < at("sparse-checkout set --no-cone '/*' '!/lean/PEqualNP/Outside/*'"), 'the checkout is widened before the pr guard');
+    assert.ok(at("sparse-checkout set --no-cone '/*' '!/lean/PEqualNP/Outside/*'") < at('guard closure "$W/base"'), 'the closure guard runs before the project is on disk');
+    assert.ok(at('guard closure "$W/base"') < at('sparse-checkout add "/${src#base/}"') && at('sparse-checkout add "/${src#base/}"') < at('install -m 0644 "$W/in/proof.lean"'));
+    assert.match(check, /--literal-pathspecs ls-tree HEAD -- "\$\(cat "\$W\/in\/pr\.file"\)"/, 'the file-exists check does not ask the base commit');
+    assert.match(check, /mkdir -p "\$\(dirname "\$W\/base\/\$file"\)"\n\s+install -m 0644/);
+  });
+}

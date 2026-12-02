@@ -38,7 +38,8 @@
 // at most MAX_REFUSAL characters in all. The first line is the sentence a one-reason refusal gave.
 // Exit 3: bad usage, or a FAULT (the line starts `FAULT: `): an input the run itself produced could not be read, which
 // says nothing about the pull request.
-import { lstatSync, readdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -108,13 +109,13 @@ const moduleOf = (file) => file.slice('lean/'.length, -'.lean'.length).split('/'
 // about to pass both the run's 20 MB download cap (a FAULT on every run) and GitHub's 100k-entry truncation (a REFUSED
 // on every run). A listing that cannot be read is a FAULT, never a refusal of the pull request.
 const LS_TREE_RE = /^([0-7]{6}) (blob|tree|commit) ([0-9a-f]{40}) +(-|[0-9]+)\t([^\0]+)$/;
-export function parseLsTree(text) {
-  if (typeof text !== 'string') fault('the listing of the head commit could not be read');
+export function parseLsTree(text, what = 'the head commit') {
+  if (typeof text !== 'string') fault(`the listing of ${what} could not be read`);
   const recs = text.split('\0');
-  if (recs.at(-1) !== '') fault('the listing of the head commit is not NUL-terminated (it must come from git ls-tree -l -z)');
+  if (recs.at(-1) !== '') fault(`the listing of ${what} is not NUL-terminated (it must come from git ls-tree -l -z)`);
   return recs.slice(0, -1).map((r) => {
     const m = LS_TREE_RE.exec(r);
-    if (!m) fault('the listing of the head commit could not be read (it must come from git ls-tree -l -z)');
+    if (!m) fault(`the listing of ${what} could not be read (it must come from git ls-tree -l -z)`);
     return { mode: m[1], type: m[2], sha: m[3], size: m[4] === '-' ? null : Number(m[4]), path: m[5] };
   });
 }
@@ -668,6 +669,41 @@ export function importClosure(listed, read, judged) {
   return { outside: [...outside].sort(), base: [...base].sort() };
 }
 
+// A BASE CHECKOUT WITHOUT THE OUTSIDE FILES (PERF-4, 2026-12). The check job checks the base out blobless and sparse:
+// first .github/ and tools/ alone, then the project without lean/PEqualNP/Outside/ (about 18 MB, not 4.8 GB), and last
+// the outside sources the gap lists. Where <base dir> is a git checkout (it holds .git), what main holds under
+// lean/PEqualNP/Outside/ is read from its commit HEAD, never from the disk: on disk that folder is absent or holds only
+// the listed sources, so a listing of it would be short and a free number could look taken or a taken one free. A
+// plain folder (the tests, a full checkout without .git) is read from disk as before. A git read that fails is a FAULT.
+const isCheckout = (dir) => existsSync(join(dir, '.git'));
+const gitAt = (dir, args) => {
+  try {
+    return execFileSync('git', ['-C', dir, '--literal-pathspecs', ...args], { maxBuffer: 256 << 20, timeout: 300000, stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } });
+  } catch { return fault(`the base commit could not be read (git ${args[0]}); nothing was judged`); }
+};
+// The names of the files in the base's lean/PEqualNP/Outside/.
+export function baseOutsideNames(baseDir) {
+  if (!isCheckout(baseDir)) { try { return readdirSync(join(baseDir, 'lean', 'PEqualNP', 'Outside')); } catch { return []; } }
+  return gitAt(baseDir, ['ls-tree', '-z', '--name-only', 'HEAD', '--', 'lean/PEqualNP/Outside/']).toString('utf8')
+    .split('\0').filter(Boolean).map((p) => p.slice(p.lastIndexOf('/') + 1));
+}
+// A module's file in the base tree: a plain file (not a link), at most 512 KiB, else null. Read from disk; a file that
+// is not on disk in a git checkout (a sparse one leaves the outside files out) is read from the base commit, with the
+// same rules on its entry (a regular file's mode, never 120000, at most 512 KiB).
+export function baseModuleBytes(baseDir, m) {
+  const rel = `lean/${m.split('.').join('/')}.lean`;
+  const p = join(baseDir, ...rel.split('/'));
+  let st;
+  try { st = lstatSync(p); } catch (e) {
+    if (e?.code !== 'ENOENT' || !isCheckout(baseDir)) return null;
+    const found = parseLsTree(gitAt(baseDir, ['ls-tree', '-l', '-z', 'HEAD', '--', rel]).toString('utf8'), 'the base commit').filter((x) => x.path === rel);
+    if (found.length !== 1 || found[0].type !== 'blob' || !['100644', '100755'].includes(found[0].mode) || !(found[0].size <= MAX_BYTES)) return null;
+    return gitAt(baseDir, ['cat-file', 'blob', found[0].sha]);
+  }
+  if (!st.isFile() || st.size > MAX_BYTES) return null;
+  return readFileSync(p);
+}
+
 const put = (dir, name, value) => writeFileSync(join(dir, name), value);
 const main = () => {
   const [cmd, ...a] = process.argv.slice(2);
@@ -689,9 +725,8 @@ const main = () => {
     // node outside-guard.mjs number <file path> <base dir> <open.json> <pr number>
     const [file, baseDir, openPath, prs] = a;
     if (!/^[1-9][0-9]{0,8}$/.test(prs)) refuse('the pull request number is malformed');
-    const dir = join(baseDir, 'lean', 'PEqualNP', 'Outside');
-    let names = []; try { names = readdirSync(dir); } catch { names = []; }
     if (!R_FILE_RE.test(file)) refuse('the number check is for a reduction file R_<gap>_<n>.lean only');
+    const names = baseOutsideNames(baseDir);
     const r = checkCutNumber(file, names, json(openPath), Number(prs));
     process.stdout.write(`the reduction number ${r.k} is free on main and in earlier open pull requests\n`);
   } else if (cmd === 'claims' && a.length === 3) {
@@ -713,14 +748,7 @@ const main = () => {
     checkFileKind(judgedFile, a[4]);
     const listed = json(importsPath);
     if (!Array.isArray(listed) || !listed.every((m) => typeof m === 'string' && MODULE_RE.test(m))) refuse('the listed imports are malformed');
-    // A module's file in the base tree: a plain file (not a link), at most 512 KiB, else null.
-    const read = (m) => {
-      const p = join(baseDir, 'lean', ...m.split('.')) + '.lean';
-      let st; try { st = lstatSync(p); } catch { return null; }
-      if (!st.isFile() || st.size > MAX_BYTES) return null;
-      return readFileSync(p);
-    };
-    const r = importClosure(listed, read, moduleOf(judgedFile));
+    const r = importClosure(listed, (m) => baseModuleBytes(baseDir, m), moduleOf(judgedFile));
     put(out, 'base-imports.txt', r.base.map((m) => `${m}\n`).join(''));
     put(out, 'outside-imports.txt', r.outside.map((m) => `${m}\n`).join(''));
     put(out, 'outside-sources.txt', r.outside.map((m) => `base/lean/${m.split('.').join('/')}.lean\n`).join(''));

@@ -118,8 +118,18 @@ jobs:
         run: |
           set -eu
           # No checkout action: plain git leaves no credential in .git for later steps to find.
+          # BLOBLESS AND SPARSE (PERF-4, 2026-12): the full tree is about 4.8 GB, nearly all of it outside proofs, and was
+          # written to disk before any guard ran. Now the commit and its trees come first, and only .github/ and tools/
+          # are written: enough for the pr guard, which may refuse the pull request in seconds. The step after the guard
+          # widens the checkout to the project without lean/PEqualNP/Outside/; the guard reads what main holds there from
+          # the commit itself (outside-guard.mjs baseOutsideNames, baseModuleBytes), and only the outside sources the gap
+          # lists are written to disk, before the build.
           git init -q "$W/base"
-          git -C "$W/base" fetch -q --depth 1 "https://github.com/${GITHUB_REPOSITORY}.git" "$GITHUB_SHA"
+          git -C "$W/base" remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          git -C "$W/base" config remote.origin.promisor true
+          git -C "$W/base" config remote.origin.partialclonefilter blob:none
+          git -C "$W/base" sparse-checkout set --no-cone '/.github/' '/tools/'
+          git -C "$W/base" fetch -q --no-tags --filter=blob:none --depth 1 origin "$GITHUB_SHA"
           git -C "$W/base" checkout -q --detach FETCH_HEAD
           [ "$(git -C "$W/base" rev-parse HEAD)" = "$GITHUB_SHA" ]
           echo "base commit: $GITHUB_SHA"
@@ -192,7 +202,18 @@ jobs:
             guard number "$(cat "$W/in/pr.file")" "$W/base" "$W/api/open.json" "$PR"
             ;;
           esac
-          [ ! -e "$W/base/$(cat "$W/in/pr.file")" ] || { echo "REFUSED: the file already exists in the base"; exit 1; }
+          # Asked of the base COMMIT (the folder of outside files is not on disk, PERF-4); the path passed FILE_RE.
+          [ -z "$(git -C "$W/base" --literal-pathspecs ls-tree HEAD -- "$(cat "$W/in/pr.file")")" ] && [ ! -e "$W/base/$(cat "$W/in/pr.file")" ] \
+            || { echo "REFUSED: the file already exists in the base"; exit 1; }
+
+      - name: Widen the base checkout to the project, without the outside files
+        run: |
+          set -eu
+          # Everything of the base but lean/PEqualNP/Outside/ (about 18 MB). The blobs come in one batch from the
+          # promisor remote, plain https with no credential. The listed outside sources are added after the guard has
+          # named them (next step).
+          git -C "$W/base" sparse-checkout set --no-cone '/*' '!/lean/PEqualNP/Outside/*'
+          [ -f "$W/base/lean/lakefile.toml" ] && [ -f "$W/base/lean/CheckLemma.lean" ] || { echo "FAULT: the base checkout was not widened"; exit 1; }
 
       - name: Download that one file as data
         env:
@@ -239,6 +260,14 @@ jobs:
           # locked account). It refuses an outside module whose text fails the proof-file rules,
           # and a base module that imports an outside one.
           guard closure "$W/base" "$W/in/imports.json" "$(cat "$W/in/pr.file")" "$W/in" "$(cat "$W/in/gap.kind")"
+          # The listed outside sources, and no other outside file, are written to disk (PERF-4): the locked build compiles
+          # them and the lock step hashes them. Each path the guard wrote matches base/lean/PEqualNP/Outside/L_<gap>.lean.
+          while IFS= read -r src; do
+            [ -n "$src" ] || continue
+            case "$src" in base/lean/PEqualNP/Outside/L_*.lean) ;; *) echo "FAULT: the guard wrote an outside source that is not an outside file"; exit 1 ;; esac
+            git -C "$W/base" sparse-checkout add "/${src#base/}"
+            [ -f "$W/$src" ] && [ ! -L "$W/$src" ] || { echo "FAULT: the listed outside source ${src#base/} was not checked out"; exit 1; }
+          done < "$W/in/outside-sources.txt"
 
       - name: Install the pinned Lean toolchain
         run: |
@@ -347,6 +376,8 @@ jobs:
         run: |
           set -eu
           file=$(cat "$W/in/pr.file")
+          # The folder of outside files holds only the listed sources, or is not on disk at all (PERF-4).
+          mkdir -p "$(dirname "$W/base/$file")"
           install -m 0644 "$W/in/proof.lean" "$W/base/$file"
           # git refuses a tree owned by another account unless told the tree is safe.
           printf '[safe]\n\tdirectory = *\n' > "$W/in/gitconfig"
@@ -859,8 +890,14 @@ jobs:
       - name: Check out the BASE only (plain git, no stored credentials)
         run: |
           set -eu
+          # Blobless and sparse (PERF-4), as read-diagnostic.yml: this job reads only tools/ and .github/ from disk, and
+          # names producer files by `git rev-parse HEAD:<path>`, which the commit's trees answer.
           git init -q "$W/base"
-          git -C "$W/base" fetch -q --depth 1 "https://github.com/${GITHUB_REPOSITORY}.git" "$GITHUB_SHA"
+          git -C "$W/base" remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          git -C "$W/base" config remote.origin.promisor true
+          git -C "$W/base" config remote.origin.partialclonefilter blob:none
+          git -C "$W/base" sparse-checkout set --no-cone '/.github/' '/tools/'
+          git -C "$W/base" fetch -q --no-tags --filter=blob:none --depth 1 origin "$GITHUB_SHA"
           git -C "$W/base" checkout -q --detach FETCH_HEAD
           [ "$(git -C "$W/base" rev-parse HEAD)" = "$GITHUB_SHA" ]
 
