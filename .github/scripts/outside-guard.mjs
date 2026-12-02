@@ -103,14 +103,14 @@ const json = (path) => { try { return JSON.parse(readFileSync(path, 'utf8')); } 
 const moduleOf = (file) => file.slice('lean/'.length, -'.lean'.length).split('/').join('.');
 
 // THE HEAD'S ENTRY FOR ONE PATH (PERF-1, 2026-12): `git ls-tree -l -z <head> -- <path>` in a blobless depth-1 fetch
-// of the head, one NUL-ended record per entry, `<mode> <type> <object> <size>	<path>` (size `-` for a tree). The
+// of the head, one NUL-ended record per entry, `<mode> <type> <object> <size>\t<path>` (size `-` for a tree). The
 // recursive tree of the head through the API grew with the repository (44k entries, ~11 MB of JSON, Nov 2026) and was
 // about to pass both the run's 20 MB download cap (a FAULT on every run) and GitHub's 100k-entry truncation (a REFUSED
 // on every run). A listing that cannot be read is a FAULT, never a refusal of the pull request.
-const LS_TREE_RE = /^([0-7]{6}) (blob|tree|commit) ([0-9a-f]{40}) +(-|[0-9]+)	([^ ]+)$/;
+const LS_TREE_RE = /^([0-7]{6}) (blob|tree|commit) ([0-9a-f]{40}) +(-|[0-9]+)\t([^\0]+)$/;
 export function parseLsTree(text) {
   if (typeof text !== 'string') fault('the listing of the head commit could not be read');
-  const recs = text.split(' ');
+  const recs = text.split('\0');
   if (recs.at(-1) !== '') fault('the listing of the head commit is not NUL-terminated (it must come from git ls-tree -l -z)');
   return recs.slice(0, -1).map((r) => {
     const m = LS_TREE_RE.exec(r);
