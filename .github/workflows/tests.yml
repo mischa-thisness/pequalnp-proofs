@@ -1,7 +1,9 @@
 # THE TEST SUITES OF THE TOOLING, run by themselves on every pull request and every push to main that touches the
 # tooling. The other workflows here start only by dispatch and judge proofs; none of them runs a test. This one judges
 # nothing and lands nothing: it runs tools/test-all.sh (the node, Python and shell suites, offline, on local stubs)
-# and fails when a suite fails.
+# and fails when a suite fails. A second job, checker, judges the fixtures of lean/CheckerSuite/ with the checker
+# itself (tools/check-lean.test.mjs), with the pinned Lean toolchain and the prebuilt Mathlib installed; it does that
+# only when the checker, its fixtures, the definitions root or the Lean pins changed, since it downloads Mathlib.
 #
 # WHAT IT MAY TOUCH. It reads the repository and nothing else: contents: read, no secret, no variable, no environment,
 # no write of any kind. On a pull request from a fork it runs that fork's test code, as any test job does, with a
@@ -20,6 +22,10 @@ on:
       - '.github/**'
       - 'notes/data/lrat-link/**'
       - 'lean/CheckLemma.lean'
+      - 'lean/CheckerSuite.lean'
+      - 'lean/CheckerSuite/**'
+      - 'lean/PEqualNP/Defs.lean'
+      - 'lean/PEqualNP/Defs/**'
       - 'lean/lakefile.toml'
       - 'lean/lake-manifest.json'
       - 'lean/lean-toolchain'
@@ -77,3 +83,62 @@ jobs:
           fi
           # --strict: with the locale installed nothing may be skipped here.
           bash tools/test-all.sh --strict $flag
+
+  checker:
+    # The checker's own suite: every fixture of lean/CheckerSuite/ judged end to end by tools/check-lean.mjs, and the
+    # exit status and REJECTED class compared with the table in tools/check-lean.test.mjs.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      # The pinned elan of authoritative.yml (.github/scripts/install-elan.test.mjs holds the two equal).
+      ELAN_VERSION: v4.4.0
+      ELAN_SHA256: 0e8250aa2be86c7af929ade68db617af9edc8b9ccf6eaf5ece228250d0d032e2
+    steps:
+      - name: Check out the tree, without the outside proofs
+        run: |
+          set -eu
+          git init -q .
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          git config remote.origin.promisor true
+          git sparse-checkout set --no-cone '/*' '!/lean/PEqualNP/Outside/*'
+          git fetch -q --no-tags --filter=blob:none --depth 1 origin "$GITHUB_SHA"
+          git checkout -q --detach FETCH_HEAD
+      - name: Decide whether the checker's inputs changed
+        id: scope
+        env:
+          BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          set -eu
+          # Compared with the base of the pull request, or with the commit main was at before this push. Trees only
+          # (no blobs, no rename detection). When the base cannot be read, the suite runs.
+          run=true
+          if [ -n "$BASE" ] && [ "$BASE" != 0000000000000000000000000000000000000000 ] \
+             && git fetch -q --no-tags --filter=blob:none --depth 1 origin "$BASE"; then
+            git diff --no-renames --name-only "$BASE" HEAD > "$RUNNER_TEMP/changed.txt"
+            grep -Eq '^(lean/CheckLemma\.lean|lean/CheckerSuite\.lean|lean/CheckerSuite/.*|lean/PEqualNP/Defs\.lean|lean/PEqualNP/Defs/.*|lean/lakefile\.toml|lean/lake-manifest\.json|lean/lean-toolchain|tools/check-lean[^/]*\.mjs|tools/bin/lake|tools/build\.sh|\.github/workflows/tests\.yml|\.github/scripts/install-elan\.sh)$' \
+              "$RUNNER_TEMP/changed.txt" || run=false
+          fi
+          echo "the checker suite runs: $run"
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+      - name: Install the pinned Lean toolchain, the prebuilt Mathlib, the verifier and the definitions root
+        if: steps.scope.outputs.run == 'true'
+        run: |
+          set -eu
+          export ELAN_HOME="$RUNNER_TEMP/elan"
+          # elan of a named release, its sha256 checked before anything of it is extracted or run.
+          sh .github/scripts/install-elan.sh "$ELAN_VERSION" "$ELAN_SHA256" "$ELAN_HOME" "$(cat lean/lean-toolchain)"
+          cd lean
+          tc=$(dirname "$("$ELAN_HOME/bin/elan" which lake)")
+          [ -x "$tc/lake" ] && [ -x "$tc/lean" ]
+          echo "TC_BIN=$tc" >> "$GITHUB_ENV"
+          export PATH="$tc:$PATH"
+          "$tc/lake" exe cache get
+          # Built here, so the first fixture's run does not carry them. The checker never compiles Mathlib.
+          "$tc/lake" build checklemma +PEqualNP.Defs
+      - name: Judge every fixture of lean/CheckerSuite/
+        if: steps.scope.outputs.run == 'true'
+        run: |
+          set -eu
+          export PATH="$TC_BIN:$PATH" PEQUALNP_REAL_LAKE="$TC_BIN/lake"
+          # PNP_CHECKER_SUITE=1: a missing toolchain or Mathlib is a failure here, never a skip.
+          PNP_CHECKER_SUITE=1 node --test tools/check-lean.test.mjs

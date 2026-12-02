@@ -192,3 +192,16 @@ test('library-build.yml: full mode caps threads by memory, has swap, the memory 
   assert.match(library, /id: sample\n\s+if: env\.MODE == 'full' && steps\.run\.outputs\.code == '0'\n\s+timeout-minutes: 100\n/, 'the sample step has its own limit');
   assert.doesNotMatch(library, /MeaningProbe/, 'no meaning test in this patch (it comes rebuilt, separately)');
 });
+
+const tests = readFileSync(new URL('../workflows/tests.yml', import.meta.url), 'utf8');
+test('tests.yml: the checker job installs the same pinned elan through the script, read-only, no action, no secret', () => {
+  const pin = (wf, k) => { const m = wf.match(new RegExp(`^\\s+${k}: (\\S+)$`, 'm')); assert.ok(m, `no ${k}`); return m[1]; };
+  assert.equal(pin(tests, 'ELAN_VERSION'), pin(workflow, 'ELAN_VERSION'), 'tests.yml pins another elan version');
+  assert.equal(pin(tests, 'ELAN_SHA256'), pin(workflow, 'ELAN_SHA256'), 'tests.yml pins another hash');
+  assert.doesNotMatch(tests, /elan-init\.sh|releases\/latest|elan\/master/, 'an unpinned installer address');
+  assert.doesNotMatch(tests, /^\s+(?:- )?uses:/m, 'uses an action');
+  assert.doesNotMatch(tests, /secrets\./, 'names a secret');
+  assert.match(tests, /^permissions:\n  contents: read\n/m);
+  assert.match(tests, /sh \.github\/scripts\/install-elan\.sh "\$ELAN_VERSION" "\$ELAN_SHA256" "\$ELAN_HOME"/);
+  assert.match(tests, /PNP_CHECKER_SUITE=1 node --test tools\/check-lean\.test\.mjs/);
+});
