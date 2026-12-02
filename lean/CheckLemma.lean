@@ -154,12 +154,13 @@ def runMetaIn (env : Environment) (x : MetaM α) : IO α := do
 
 /-- A constant of the judged module that Lean wrote for the theorem itself, not one its author
 declared: a matcher of a `match` in the proof (and its splitter and equations), or a theorem
-whose last name component is internal (an auxiliary lemma). -/
-def generatedFor (env : Environment) (mod : Name) (c : ConstantInfo) : Bool :=
+whose last name component is internal (an auxiliary lemma). `isMatcher` holds for the matchers
+the module declares. -/
+def generatedFor (isMatcher : Name → Bool) (mod : Name) (c : ConstantInfo) : Bool :=
   mod.isPrefixOf c.name && c.name != mod &&
-    (Meta.isMatcherCore env c.name ||
+    (isMatcher c.name ||
      (match c.name with
-      | .str p _ => Meta.isMatcherCore env p || (Meta.isMatcherCore env p.getPrefix && !p.isAnonymous)
+      | .str p _ => isMatcher p || (isMatcher p.getPrefix && !p.isAnonymous)
       | _ => false) ||
      (c matches .thmInfo _ && c.name.isInternal))
 
@@ -241,7 +242,7 @@ def decidesFalse (env : Environment) (t : Expr) : IO Bool := do
 
 /-- Everything `reduce` adds to `check`. On success, the children with the text each is
 printed as (which has been parsed and elaborated again and found structurally equal). -/
-unsafe def reduceShape (stmtEnv full : Environment) (libEnv : Kernel.Environment)
+unsafe def reduceShape (stmtEnv : Environment) (modData? : Option ModuleData) (libEnv : Kernel.Environment)
     (checked : Name → Option ConstantInfo) (mod : Name) (thm : TheoremVal) (recorded : Expr) :
     IO (Except (String × String) (Array (Expr × String))) := do
   let fail (cls msg : String) : IO (Except (String × String) (Array (Expr × String))) :=
@@ -307,11 +308,12 @@ unsafe def reduceShape (stmtEnv full : Environment) (libEnv : Kernel.Environment
     if ← decidesFalse stmtEnv t then
       return ← fail "reduce-waste" s!"{which} is decidable and `decide` evaluates it to false (kernel-confirmed); a false child can never be closed"
   -- EXTRA: the module declares the theorem and nothing else.
-  let some idx := full.header.moduleNames.idxOf? mod
+  let some modData := modData?
     | return ← fail "reduce-extra" s!"{mod} is not among the imported modules"
   let mut extra : Array Name := #[]
-  for c in full.header.moduleData[idx]!.constants do
-    unless c.name == mod || generatedFor full mod c do extra := extra.push c.name
+  for c in modData.constants do
+    -- Which of them are matchers is not read here yet: no matcher is recognised, as before.
+    unless c.name == mod || generatedFor (fun _ => false) mod c do extra := extra.push c.name
   unless extra.isEmpty do
     return ← fail "reduce-extra" s!"{mod} declares more than its theorem: {extra.toList}. A reduction file holds the one theorem and nothing else"
   -- PRINT, then read back: the text the desk posts must mean exactly the child.
@@ -341,6 +343,78 @@ unsafe def reduceShape (stmtEnv full : Environment) (libEnv : Kernel.Environment
     out := out.push (t, text)
   return .ok out
 
+/-! ## Reading compiled files: each one once.
+
+`importModules` maps a compiled file into memory where it was written to be, and shares those
+pages with the file on disk, only the first time the process reads it. A file read a second time
+is copied into the process's own memory: for a proof that imports all of the pinned library, that
+is gigabytes. So the verifier reads every file once. The statement environment is the one
+environment it builds with `importModules`; the project modules under the judged module are read
+here, from their own files (`readProjectClosure`); and the kernel check of the definitions root,
+which needs an environment of its own, runs in a child process (`defsKernel`). -/
+
+/-- The data of a project module, read from its compiled file, at the level `importModules` reads
+it at for the kernel (`import all`: a `module` file's private part, which holds everything). -/
+def readProjectModule (m : Name) : IO ModuleData := do
+  let f ← findOLean m
+  unless ← f.pathExists do
+    throw <| IO.userError s!"object file '{f}' of module {m} does not exist"
+  let (main, _) ← readModuleData f
+  unless main.isModule do return main
+  let parts ← readModuleDataParts #[f, OLeanLevel.server.adjustFileName f, OLeanLevel.private.adjustFileName f]
+  let some (d, _) := parts[2]?
+    | throw <| IO.userError s!"the private part of module {m} could not be read"
+  return d
+
+/-- The project modules under `m` that `skip` leaves out, each read once, in import order (a
+module after every module it imports, the order `importModules` gives). The pinned library never
+imports a project module, so the walk follows project imports only. -/
+partial def readProjectClosure (skip : Name → Bool) (m : Name) :
+    StateT (NameSet × Array (Name × ModuleData)) IO Unit := do
+  if skip m || !isProject m || (← get).1.contains m then return
+  modify fun (seen, out) => (seen.insert m, out)
+  let d ← readProjectModule m
+  for imp in d.imports do readProjectClosure skip imp.module
+  modify fun (seen, out) => (seen, out.push (m, d))
+
+/-- The argument that starts this program as the child of `defsKernel`. -/
+def defsKernelFlag : String := "--defs-kernel"
+
+/-- The child of `defsKernel`: the constants in `path` sent to the kernel on top of the modules
+that file names as its imports, and nothing else. Exit 0: accepted. Exit 1: refused, with the
+kernel's message on standard output. Anything else is a fault. -/
+unsafe def defsKernelChild (path : String) : IO UInt32 := do
+  initSearchPath (← findSysroot)
+  let (d, _) ← readModuleData path
+  let base ← importModules d.imports {} (trustLevel := 0)
+  let mut consts : Std.HashMap Name ConstantInfo := {}
+  for c in d.constants do consts := consts.insert c.name c
+  try
+    discard <| base.toKernelEnv.replay consts
+    return 0
+  catch e =>
+    IO.println ((toString e).replace "\n" " ")
+    return 1
+
+/-- The kernel check of the definitions root, on top of the pinned modules it imports and nothing
+else. An environment of those modules built in this process would read their files a second time,
+into the process's own memory, next to the statement environment that already holds them; so it
+is built in a child process of this same program (`defsKernelChild`), which maps them from the
+same files and costs little memory of its own. The child is handed the very constants of the
+statement environment (written to a private temporary file), so what the kernel accepts is what
+the statement is read against. `none`: accepted; `some msg`: refused, with the kernel's message. -/
+def defsKernel (imports : Array Import) (consts : Array ConstantInfo) : IO (Option String) :=
+  IO.FS.withTempDir fun dir => do
+    let f := dir / "defs.olean"
+    saveModuleData f `PEqualNPChecker.defs {
+      isModule := false, imports, constNames := consts.map (·.name), constants := consts,
+      extraConstNames := #[], entries := #[] }
+    let out ← IO.Process.output { cmd := (← IO.appPath).toString, args := #[defsKernelFlag, f.toString] }
+    match out.exitCode with
+    | 0 => return none
+    | 1 => return some out.stdout
+    | c => throw <| IO.userError s!"the kernel check of the definitions root stopped with exit {c}: {out.stderr}"
+
 unsafe def run (modStr stmtPath kind : String) : IO UInt32 := do
   let mod := modStr.toName
   unless kind == "check" || kind == "refute" || kind == "reduce" do
@@ -356,6 +430,7 @@ unsafe def run (modStr stmtPath kind : String) : IO UInt32 := do
     (trustLevel := 0) (loadExts := true)
   let stmtModules := stmtEnv.header.moduleNames
   let mut defsConsts : Std.HashMap Name ConstantInfo := {}
+  let mut defsList : Array ConstantInfo := #[]
   let mut defsBaseImports : Array Import := #[{ module := `Init }]
   let mut defsModules : Array Name := #[]
   for i in [0:stmtModules.size] do
@@ -369,6 +444,7 @@ unsafe def run (modStr stmtPath kind : String) : IO UInt32 := do
         if reserved.isPrefixOf c.name then
           return ← reject "reserved-name" s!"{m} declares {c.name}; names under {reserved} belong to the checker"
         defsConsts := defsConsts.insert c.name c
+        defsList := defsList.push c
       for imp in d.imports do
         if isProject imp.module then
           unless isDefs imp.module do
@@ -376,43 +452,56 @@ unsafe def run (modStr stmtPath kind : String) : IO UInt32 := do
         else unless defsBaseImports.any (·.module == imp.module) do
           defsBaseImports := defsBaseImports.push { module := imp.module }
 
-  -- The compiled lemma module and every project module under it.
-  let full ← importModules #[{ module := mod }] {} (trustLevel := 0)
-  let names := full.header.moduleNames
+  -- 1. KERNEL, for the definitions root: on top of the pinned modules it imports, alone. That
+  -- needs a second environment of those modules, which this process does not build (`defsKernel`).
+  if let some e ← defsKernel defsBaseImports defsList then
+    return ← reject "kernel" s!"the kernel refused a declaration of the definitions root: {e}"
+
+  -- The compiled lemma module and every project module under it that the statement environment
+  -- does not already hold, read from their own files (`readProjectClosure`), never imported a
+  -- second time.
+  unless isProject mod do
+    -- A module that does not exist is a fault, as it was when the module was imported here.
+    let f ← findOLean mod
+    unless ← f.pathExists do
+      throw <| IO.userError s!"object file '{f}' of module {mod} does not exist"
+    return ← reject "not-a-project-module" s!"{mod} is not under one of the project's libraries"
+  let stmtSet : NameSet := stmtModules.foldl (·.insert ·) {}
+  let ((), (_, closure)) ← (readProjectClosure stmtSet.contains mod).run ({}, #[])
   let mut consts : Std.HashMap Name ConstantInfo := {}
   let mut projectModules : Array Name := #[]
   let libEnv := stmtEnv.toKernelEnv
-  for i in [0:names.size] do
-    let m := names[i]!
-    if isProject m && !stmtModules.contains m then
-      let d := full.header.moduleData[i]!
-      projectModules := projectModules.push m
-      if isDefs m then
-        defsModules := defsModules.push m
-        for imp in d.imports do
-          if isProject imp.module && !isDefs imp.module then
-            return ← reject "defs-root" s!"{m}, in the definitions root, imports {imp.module}, which is outside it. The definitions root may import only the pinned library and itself"
-      for c in d.constants do
-        if reserved.isPrefixOf c.name then
-          return ← reject "reserved-name" s!"{m} declares {c.name}; names under {reserved} belong to the checker"
-        -- A name of the pinned library or of the definitions root is theirs alone, whether or
-        -- not the declaring file imports the module that holds it. A second copy of one of
-        -- their theorems (`sameTheorem`) is left out of what is checked: the name stays theirs.
-        if let some l := libEnv.find? c.name then
-          if sameTheorem c l then continue
-          return ← reject "redeclares" s!"{m} declares {c.name}, a name the pinned library or the definitions root already declares. A project module may not declare it again"
-        consts := consts.insert c.name c
-  unless names.contains mod && isProject mod do
-    return ← reject "not-a-project-module" s!"{mod} is not under one of the project's libraries"
+  for (m, d) in closure do
+    projectModules := projectModules.push m
+    if isDefs m then
+      defsModules := defsModules.push m
+      for imp in d.imports do
+        if isProject imp.module && !isDefs imp.module then
+          return ← reject "defs-root" s!"{m}, in the definitions root, imports {imp.module}, which is outside it. The definitions root may import only the pinned library and itself"
+    for c in d.constants do
+      if reserved.isPrefixOf c.name then
+        return ← reject "reserved-name" s!"{m} declares {c.name}; names under {reserved} belong to the checker"
+      -- A name of the pinned library or of the definitions root is theirs alone, whether or
+      -- not the declaring file imports the module that holds it. A second copy of one of
+      -- their theorems (`sameTheorem`) is left out of what is checked: the name stays theirs.
+      if let some l := libEnv.find? c.name then
+        if sameTheorem c l then continue
+        return ← reject "redeclares" s!"{m} declares {c.name}, a name the pinned library or the definitions root already declares. A project module may not declare it again"
+      -- Two project modules that declare one name: `importModules` refused that unless both are
+      -- the same theorem (an equation lemma Lean wrote in each); so does this.
+      if let some prev := consts[c.name]? then
+        if sameTheorem c prev then continue
+        throw <| IO.userError s!"import {m} failed, environment already contains '{c.name}'"
+      consts := consts.insert c.name c
+  -- The judged module's own data: the reduce-extra screen reads what it declares.
+  let modData? : Option ModuleData :=
+    match closure.find? (·.1 == mod) with
+    | some (_, d) => some d
+    | none => (stmtModules.idxOf? mod).map fun idx => stmtEnv.header.moduleData[idx]!
 
-  -- 1. KERNEL: every project constant goes to the kernel again. The definitions root on top of
-  -- the pinned modules it imports, alone; everything else on top of the statement environment,
-  -- where a name that is already declared cannot be declared a second time.
-  let defsBase ← importModules defsBaseImports {} (trustLevel := 0)
-  try
-    discard <| defsBase.toKernelEnv.replay defsConsts
-  catch e =>
-    return ← reject "kernel" s!"the kernel refused a declaration of the definitions root: {e}"
+  -- 1. KERNEL: every project constant goes to the kernel again. The definitions root went above,
+  -- on top of the pinned modules it imports, alone; everything else goes on top of the statement
+  -- environment, where a name that is already declared cannot be declared a second time.
   let kenv ← try
       libEnv.replay consts
     catch e =>
@@ -473,7 +562,7 @@ unsafe def run (modStr stmtPath kind : String) : IO UInt32 := do
   let mut goal := if kind == "refute" then mkApp (mkConst ``Not) recorded else recorded
   let mut children : Array (Expr × String) := #[]
   if kind == "reduce" then
-    match ← reduceShape stmtEnv full libEnv checked mod thm recorded with
+    match ← reduceShape stmtEnv modData? libEnv checked mod thm recorded with
     | .error (cls, msg) => return ← reject cls msg
     | .ok cs =>
       children := cs
@@ -504,5 +593,10 @@ unsafe def main (args : List String) : IO UInt32 := do
   match args with
   | [mod, stmt, kind] =>
     try PEqualNPChecker.run mod stmt kind
+    catch e => IO.eprintln s!"checker fault: {e}"; return 3
+  | [flag, path] =>
+    if flag != PEqualNPChecker.defsKernelFlag then
+      IO.eprintln "usage: CheckLemma <module> <statement file> <check|refute|reduce>"; return 3
+    try PEqualNPChecker.defsKernelChild path
     catch e => IO.eprintln s!"checker fault: {e}"; return 3
   | _ => IO.eprintln "usage: CheckLemma <module> <statement file> <check|refute|reduce>"; return 3

@@ -331,10 +331,12 @@ jobs:
       - name: Swap space for the verifier
         run: |
           set -eu
-          # The verifier loads the library more than once in one process, and only the first
-          # load is shared with the files on disk: for a proof that imports all of Mathlib it
-          # needs more memory than a standard runner has. Without swap it starves the runner
-          # (the run hangs and its log is lost). The swap file belongs to root, mode 0600.
+          # Until check-lean 5 the verifier loaded the library more than once in one process, and only
+          # the first load is shared with the files on disk: for a proof that imports all of Mathlib it
+          # needed more memory than a standard runner has. It now reads each compiled file once (lean/
+          # CheckLemma.lean); the swap stays as the margin until runs measure the new peak. Without swap
+          # a heavy check starves the runner (the run hangs and its log is lost). The swap file belongs
+          # to root, mode 0600.
           # As large as the emptier disk allows while 6 GB of it stay free, at most 12 GB, as before. The file was always
           # allocated without writing (fallocate); what took most of this step's time (88 s at the median, 26 Nov) was
           # removing toolsets this run never uses, hundreds of thousands of files, to make room. They are removed now ONLY
