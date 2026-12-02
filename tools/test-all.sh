@@ -2,10 +2,12 @@
 # Run: bash tools/test-all.sh [--strict] [--tooling-change] [--verbose] [node] [python] [bash]
 #
 # Every test suite of the tooling, in one command, with one summary. Three groups, all run when none is named:
-#   node     node --test .github/scripts/*.test.mjs tools/*.test.mjs      (the guard, landing, the workflow shell, memory)
+#   node     node --test .github/scripts/*.test.mjs tools/*.test.mjs      (the guard, landing, the workflow shell, memory, the checker*)
 #   python   python3 -I <each tools/*.test.py>                            (the runner reader and its trials)
 #   bash     bash <each tools/test_pnp_*.sh> and notes/data/lrat-link/test_genrow_utf8.sh   (tools/pnp.sh on local stubs)
 # Nothing here reaches the desk or GitHub: the tests use loopback servers and stub programs in temporary folders.
+# *tools/check-lean.test.mjs judges the fixtures of lean/CheckerSuite/ only where Lean and the prebuilt Mathlib are
+#  installed (`lake exe cache get` in lean/); elsewhere those cases are skipped inside the node suite.
 #
 # Each suite ends as PASS, SKIP or FAIL. A suite that cannot run on this machine says SKIPPED and exits 77 (today: the
 # two locale tests, without an en_US.ISO8859-1 locale); that is a SKIP, kept apart from FAIL. The output of a suite
@@ -24,7 +26,7 @@ while [ $# -gt 0 ]; do
     --tooling-change) export PNP_TOOLING_CHANGE=1 ;;
     -v|--verbose) verbose=1 ;;
     node|python|bash) only="$only $1 " ;;
-    -h|--help) sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "unknown: $1 (bash tools/test-all.sh --help)" >&2; exit 2 ;;
   esac
   shift

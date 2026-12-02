@@ -100,6 +100,18 @@ not meant to touch them. `bash tools/test-all.sh --help` lists the other options
 The same command runs on every pull request and push to `main` that touches those paths
 (`.github/workflows/tests.yml`), with `--strict`, where a skipped suite counts as a failure.
 
+The checker has a suite of its own. `tools/check-lean.test.mjs` judges every fixture in `lean/CheckerSuite/` (one
+module per outcome: an accepted check, refute and reduce, and each `REJECTED` class) with `tools/check-lean.mjs`,
+end to end, and compares the exit status and the class with the table at its top. It needs the pinned toolchain and
+the prebuilt Mathlib (`lake exe cache get` in `lean/`); without them those cases are skipped. The tests workflow runs
+it, with Lean installed, whenever the checker, its fixtures, the definitions root or the Lean pins change:
+
+    PNP_CHECKER_SUITE=1 node --test tools/check-lean.test.mjs
+
+A change to `lean/CheckLemma.lean` or `tools/check-lean.mjs` that changes what is accepted or how it is refused
+comes with a fixture for it (a module under `lean/CheckerSuite/`, a row in the table, and an import in
+`lean/CheckerSuite.lean` when it compiles).
+
 ## Words
 
 A lemma here is "checked". Please do not describe a proof in any other terms in this
