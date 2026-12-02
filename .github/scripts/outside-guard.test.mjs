@@ -278,10 +278,12 @@ import { spawnSync } from 'node:child_process';
 import { mkdtempSync as mkdtemp, readFileSync, rmSync, writeFileSync as wf } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join as pj } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 // Every temporary folder a test here makes is removed when this file's run ends, pass or fail.
 const made = []; process.on('exit', () => { for (const d of made) rmSync(d, { recursive: true, force: true }); });
 const mkdtempSync = (prefix) => { const d = mkdtemp(prefix); made.push(d); return d; };
-const GUARD = new URL('./outside-guard.mjs', import.meta.url).pathname;
+// A file path on every platform (a URL's pathname is /C:/... on Windows, which node cannot open).
+const GUARD = fileURLToPath(new URL('./outside-guard.mjs', import.meta.url));
 const cli = (...args) => spawnSync(process.execPath, [GUARD, ...args], { encoding: 'utf8' });
 test('reduce cli: gap with kind reduce writes gap.kind reduce; without reductions it is refused', () => {
   const d = mkdtempSync(pj(tmpdir(), 'guard-reduce-'));
@@ -570,11 +572,11 @@ import { ranAsScript } from './outside-guard.mjs';
     const sha = 'a'.repeat(40), blob = 'b'.repeat(40);
     wf(pj(d, 'pr.json'), JSON.stringify({ state: 'open', base: { repo: { full_name: 'o/r' }, ref: 'main' }, head: { sha }, user: { login: 'someone' }, changed_files: 1 }));
     wf(pj(d, 'files.json'), JSON.stringify([{ filename: KF, status: 'added', sha: blob }]));
-    wf(pj(d, 'tree.json'), JSON.stringify({ truncated: false, tree: [{ path: KF, type: 'blob', mode: '100644', sha: blob, size: 60 }] }));
+    wf(pj(d, 'head.ls'), `100644 blob ${blob}      60\t${KF}\0`);   // git ls-tree -l -z of the head, for the one path
     mkdirSync(pj(d, 'out'), { recursive: true });
   };
   const every = (call, d) => {
-    okLine(call('pr', pj(d, 'pr.json'), pj(d, 'files.json'), pj(d, 'tree.json'), 'o/r', 'main', pj(d, 'out')), 'pr');
+    okLine(call('pr', pj(d, 'pr.json'), pj(d, 'files.json'), pj(d, 'head.ls'), 'o/r', 'main', pj(d, 'out')), 'pr');
     okLine(call('gap', pj(d, 'row.json'), 'L-meta-632', KF, pj(d, 'out'), 'check'), 'gap');
     okLine(call('gap-of-file', pj(d, 'row.json'), KF, pj(d, 'out')), 'gap-of-file');
     okLine(call('imports', pj(d, 'clean.lean'), pj(d, 'imports.json'), KF, 'check'), 'imports');
@@ -601,13 +603,13 @@ import { ranAsScript } from './outside-guard.mjs';
   });
   test('guard shows its work: a run that names the guard but does not reach main is a FAULT, exit 3', () => {
     const d = mkdtempSync(pj(tmpdir(), 'guard-skip-')); mkdirSync(pj(d, 'w'));
-    wf(pj(d, 'w', 'outside-guard.mjs'), `import ${JSON.stringify(GUARD)};\n`);   // another file of that name that only imports it
+    wf(pj(d, 'w', 'outside-guard.mjs'), `import ${JSON.stringify(pathToFileURL(GUARD).href)};\n`);   // another file of that name that only imports it
     const r = spawnSync(process.execPath, [pj(d, 'w', 'outside-guard.mjs'), 'imports', 'x', 'y', KF], { encoding: 'utf8' });
     assert.equal(r.status, 3); assert.match(r.stdout, /^FAULT: the guard was started but did not run its checks/); assert.doesNotMatch(r.stdout, /GUARD OK/);
   });
   test('guard shows its work: ranAsScript compares real paths and is false when imported', () => {
     const d = mkdtempSync(pj(tmpdir(), 'guard-ras-')); symlinkSync(GUARD, pj(d, 'l.mjs'));
-    const url = new URL(`file://${GUARD}`).href;
+    const url = pathToFileURL(GUARD).href;
     assert.equal(ranAsScript(url, pj(d, 'l.mjs')), true);
     assert.equal(ranAsScript(url, pj(d, 'missing.mjs')), false);
     assert.equal(ranAsScript(url, undefined), false);
@@ -715,5 +717,104 @@ import { createHash } from 'node:crypto';
     // the bound: 100 open pull requests of one step, the longest step id, fit the 40000 characters
     const stem = `R_${'a'.repeat(62)}`; const worst = Array.from({ length: 100 }, (_, n) => ({ number: 9000000 + n, createdAt: '2026-11-26T12:00:00.000Z', author: 'f'.repeat(12), files: [`lean/PEqualNP/Outside/${stem}_999.lean`] }));
     assert.ok(JSON.stringify(worst).length <= 40000, `100 worst case claims are ${JSON.stringify(worst).length} characters`);
+  });
+}
+
+// THE HEAD'S ENTRY, NOT THE HEAD'S WHOLE TREE (PERF-1 / COR-1 / ENG-3, 2026-12): the pr mode reads `git ls-tree -l -z`
+// of the one path from a blobless depth-1 fetch of the head. The API's recursive tree grew with the repository and
+// would have ended every run as a FAULT (the 20 MB cap) and then as a REFUSED (GitHub's 100k-entry truncation).
+import { parseLsTree, checkPr as checkPrLs } from './outside-guard.mjs';
+{
+  const sha = 'a'.repeat(40), blob = 'b'.repeat(40);
+  const pr = { state: 'open', base: { repo: { full_name: 'o/r' }, ref: 'main' }, head: { sha }, user: { login: 'someone' }, changed_files: 1 };
+  const files = [{ filename: KF, status: 'added', sha: blob }];
+  test('head listing: git ls-tree -l -z records are read, sizes padded or not, a tree has no size', () => {
+    assert.deepEqual(parseLsTree(''), []);
+    assert.deepEqual(parseLsTree(`100644 blob ${blob}      60\t${KF}\0`), [{ mode: '100644', type: 'blob', sha: blob, size: 60, path: KF }]);
+    assert.deepEqual(parseLsTree(`100644 blob ${blob} 12345678\t${KF}\x00040000 tree ${sha}       -\tlean/x y\0`),
+      [{ mode: '100644', type: 'blob', sha: blob, size: 12345678, path: KF }, { mode: '040000', type: 'tree', sha, size: null, path: 'lean/x y' }]);
+  });
+  test('head listing: what is not ls-tree -l -z output is a FAULT, never a refusal', () => {
+    for (const bad of [`100644 blob ${blob}      60\t${KF}`, `100644 blob ${blob}      60\t${KF}\n`, '{"tree":[]}', `100644 blob ${blob}\t${KF}\0`, `10064 blob ${blob}      60\t${KF}\0`]) {
+      assert.throws(() => parseLsTree(bad), (e) => e.constructor.name === 'Fault', JSON.stringify(bad));
+    }
+  });
+  test('head listing: checkPr takes the parsed entry; a link, an executable, a folder, another blob or no entry is refused', () => {
+    assert.equal(checkPrLs(pr, files, parseLsTree(`100644 blob ${blob}      60\t${KF}\0`), 'o/r', 'main').size, 60);
+    const refused = (ls, re) => assert.throws(() => checkPrLs(pr, files, parseLsTree(ls), 'o/r', 'main'), (e) => e.constructor.name === 'Refused' && re.test(e.message), ls);
+    refused('', /not in the tree of the head commit/);
+    refused(`120000 blob ${blob}      60\t${KF}\0`, /plain file/);
+    refused(`100755 blob ${blob}      60\t${KF}\0`, /plain file/);
+    refused(`040000 tree ${blob}       -\t${KF}\0`, /plain file/);
+    refused(`160000 commit ${blob}       -\t${KF}\0`, /plain file/);
+    refused(`100644 blob ${'c'.repeat(40)}      60\t${KF}\0`, /disagree about the content/);
+    refused(`100644 blob ${blob}   524289\t${KF}\0`, /between 1 and/);
+    refused(`100644 blob ${blob}        0\t${KF}\0`, /between 1 and/);
+  });
+  test('head listing: an incomplete or missing listing is a FAULT (exit 3), never a REFUSED verdict on the pull request', () => {
+    assert.throws(() => checkPrLs(pr, files, { truncated: true, tree: [] }, 'o/r', 'main'), (e) => e.constructor.name === 'Fault' && /incomplete/.test(e.message));
+    assert.throws(() => checkPrLs(pr, files, undefined, 'o/r', 'main'), (e) => e.constructor.name === 'Fault');
+    const d = mkdtempSync(pj(tmpdir(), 'guard-ls-')); mkdirSync(pj(d, 'out'));
+    wf(pj(d, 'pr.json'), JSON.stringify(pr)); wf(pj(d, 'files.json'), JSON.stringify(files));
+    wf(pj(d, 'tree.json'), JSON.stringify({ truncated: true, tree: [] }));
+    let r = cli('pr', pj(d, 'pr.json'), pj(d, 'files.json'), pj(d, 'tree.json'), 'o/r', 'main', pj(d, 'out'));
+    assert.equal(r.status, 3); assert.match(r.stdout, /^FAULT: /); assert.doesNotMatch(r.stdout, /REFUSED|GUARD OK/);
+    r = cli('pr', pj(d, 'pr.json'), pj(d, 'files.json'), pj(d, 'missing.ls'), 'o/r', 'main', pj(d, 'out'));
+    assert.equal(r.status, 3); assert.match(r.stdout, /^FAULT: /);
+  });
+  test('the workflows read no recursive tree through the API; each fetches the head with no blobs and lists the one path', () => {
+    for (const n of ['authoritative.yml', 'library-build.yml']) {
+      const w = readFileSync(new URL(`../workflows/${n}`, import.meta.url), 'utf8');
+      assert.doesNotMatch(w, /git\/trees|recursive=1|tree\.json/, `${n}: still reads the head's whole tree`);
+      assert.match(w, /fetch -q --no-tags --depth 1 --filter=blob:none origin "refs\/pull\/\$PR\/head"/, `${n}: no blobless fetch of the head`);
+      assert.match(w, /--literal-pathspecs ls-tree -l/, `${n}: the path is not taken literally`);
+    }
+    const a = readFileSync(new URL('../workflows/authoritative.yml', import.meta.url), 'utf8');
+    assert.equal(a.match(/^\s+head_entry\(\) \{$/gm)?.length, 2, 'the check and the read job each define head_entry');
+    assert.equal(a.match(/head_entry "\$head" "\$W\/api\/files\.json" "\$W\/head" "\$W\/api\/head\.ls"/g)?.length, 2);
+    assert.equal(a.match(/outside-guard\.mjs"? pr "\$W\/api\/pr\.json" "\$W\/api\/files\.json" "\$W\/api\/head\.ls"/g)?.length + a.match(/guard pr "\$W\/api\/pr\.json" "\$W\/api\/files\.json" "\$W\/api\/head\.ls"/g)?.length, 2);
+  });
+  // The workflow's own head_entry, run against a local bare store standing in for github.com (url.insteadOf), with a
+  // pull request ref, so the fetch, the moved-head FAULT and the ls-tree listing are the text that runs on the runner.
+  const git = (cwd, ...args) => spawnSync('git', args, { cwd, encoding: 'utf8', env: { ...process.env, GIT_CONFIG_NOSYSTEM: '1', GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@example.invalid', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@example.invalid' } });
+  // jq as bash finds it must write plain LF lines (a Windows jq writes CRLF, and the path would carry a CR).
+  const jqPlain = spawnSync('bash', ['-c', 'printf %s \'"x"\' | jq -r .'], { encoding: 'utf8' }).stdout === 'x\n';
+  test('the workflow\'s head_entry: fetches the pull request head blobless, lists the one path, FAULTs on a moved head', { skip: !jqPlain && 'needs bash and a jq that writes plain LF lines' }, () => {
+    const d = mkdtempSync(pj(tmpdir(), 'head-entry-'));
+    const src = pj(d, 'src'); mkdirSync(pj(src, 'lean', 'PEqualNP', 'Outside'), { recursive: true });
+    assert.equal(git(d, 'init', '-q', src).status, 0);
+    wf(pj(src, 'README.md'), 'base\n'); git(src, 'add', '.'); git(src, 'commit', '-qm', 'base');
+    wf(pj(src, KF), 'import Mathlib\ntheorem PEqualNP.Outside.L_meta_632 : True := trivial\n'); git(src, 'add', '.'); git(src, 'commit', '-qm', 'proof');
+    const readme = git(src, 'rev-parse', 'HEAD:README.md').stdout.trim();
+    const head = git(src, 'rev-parse', 'HEAD').stdout.trim(); const fblob = git(src, 'rev-parse', `HEAD:${KF}`).stdout.trim();
+    git(src, 'update-ref', 'refs/pull/7/head', head); git(src, 'config', 'uploadpack.allowFilter', 'true'); git(src, 'config', 'uploadpack.allowAnySHA1InWant', 'true');
+    const wfText = readFileSync(new URL('../workflows/authoritative.yml', import.meta.url), 'utf8').split('\n');
+    const fns = [];
+    for (let i = 0; i < wfText.length; i += 1) if (/^\s+head_entry\(\) \{$/.test(wfText[i])) { const ind = wfText[i].match(/^\s*/)[0]; let j = i; while (wfText[j] !== `${ind}}`) j += 1; fns.push(wfText.slice(i, j + 1).join('\n')); }
+    assert.equal(fns.length, 2);
+    const url = `file://${src.replace(/\\/g, '/').replace(/^([A-Za-z]):/, '/$1:')}`;
+    for (const [k, fn] of fns.entries()) {
+      const run = (want, files, tag) => {
+        wf(pj(d, `files-${k}-${tag}.json`), JSON.stringify(files));
+        return spawnSync('bash', ['-euc', `${fn}\nhead_entry "$1" "$2" "$3" "$4"`, 'x', want, pj(d, `files-${k}-${tag}.json`), pj(d, `head-${k}-${tag}`), pj(d, `ls-${k}-${tag}`)], { encoding: 'utf8',
+          env: { ...process.env, PR: '7', GITHUB_REPOSITORY: 'o/r', GIT_CONFIG_COUNT: '2', GIT_CONFIG_KEY_0: `url.${url}.insteadOf`, GIT_CONFIG_VALUE_0: 'https://github.com/o/r.git', GIT_CONFIG_KEY_1: 'protocol.file.allow', GIT_CONFIG_VALUE_1: 'always' } });
+      };
+      let r = run(head, [{ filename: KF, status: 'added', sha: fblob }], 'ok');
+      assert.equal(r.status, 0, r.stdout + r.stderr);
+      const ls = readFileSync(pj(d, `ls-${k}-ok`), 'utf8');
+      assert.deepEqual(parseLsTree(ls).map((e) => [e.mode, e.type, e.sha, e.path]), [['100644', 'blob', fblob, KF]]);
+      wf(pj(d, `pr-${k}.json`), JSON.stringify({ ...pr, head: { sha: head } })); wf(pj(d, `files-${k}.json`), JSON.stringify([{ filename: KF, status: 'added', sha: fblob }]));
+      mkdirSync(pj(d, `out-${k}`));
+      const g = cli('pr', pj(d, `pr-${k}.json`), pj(d, `files-${k}.json`), pj(d, `ls-${k}-ok`), 'o/r', 'main', pj(d, `out-${k}`));
+      assert.equal(g.stdout.trimEnd().split('\n').at(-1), 'GUARD OK: pr', g.stdout);
+      // blobless: the commit and its trees came, and no other file's bytes (the README's blob is not in the store)
+      assert.doesNotMatch(git(pj(d, `head-${k}-ok`), 'cat-file', '--batch-check', '--batch-all-objects').stdout, new RegExp(readme));
+      r = run(head, [{ filename: 'lean/PEqualNP/Outside/*', status: 'added', sha: fblob }], 'glob');
+      assert.equal(r.status, 0, r.stderr); assert.equal(readFileSync(pj(d, `ls-${k}-glob`), 'utf8'), '', 'a pattern matched a file');
+      r = run(head, [], 'none');
+      assert.equal(r.status, 0, r.stderr); assert.equal(readFileSync(pj(d, `ls-${k}-none`), 'utf8'), '');
+      r = run('c'.repeat(40), [{ filename: KF, status: 'added', sha: fblob }], 'moved');
+      assert.equal(r.status, 1); assert.match(r.stdout, k === 0 ? /^FAULT: the head of the pull request moved/ : /^READ-JOB: the head moved/); assert.doesNotMatch(r.stdout, /REFUSED/);
+    }
   });
 }

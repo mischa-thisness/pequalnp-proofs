@@ -3,7 +3,9 @@
 // is built. Plain node, no dependencies. Every value this script hands back to the shell has
 // passed a strict pattern, so the shell never sees free text from a pull request.
 //
-//   node outside-guard.mjs pr <pr.json> <files.json> <tree.json> <repo> <default branch> <out dir>
+//   node outside-guard.mjs pr <pr.json> <files.json> <head listing> <repo> <default branch> <out dir>
+//       (<head listing>: what `git ls-tree -l -z <head> -- <the listed file>` printed in a blobless depth-1 fetch of
+//       the head; empty when the head holds no such path)
 //   node outside-guard.mjs gap <gaps.json> <gap id> <file path> <out dir> [check|refute|reduce]
 //       (for a VALUE STEP the statement written is the desk's template with the file name's k put in)
 //   node outside-guard.mjs gap-of-file <gaps.json> <file path> <out dir>
@@ -34,7 +36,8 @@
 // (the import, plain-file and own-namespace rules) give EVERY problem they find, in file order, so
 // an author fixes all of them in one push; at most MAX_PROBLEMS lines, then `... and N more`, and
 // at most MAX_REFUSAL characters in all. The first line is the sentence a one-reason refusal gave.
-// Exit 3: bad usage.
+// Exit 3: bad usage, or a FAULT (the line starts `FAULT: `): an input the run itself produced could not be read, which
+// says nothing about the pull request.
 import { lstatSync, readdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -70,6 +73,9 @@ const LOGIN_RE = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})(\[bot\])?$/;
 
 class Refused extends Error {}
 const refuse = (why) => { throw new Refused(why); };
+// A FAULT is the run's own failure (an input it made could not be read), never a verdict on the pull request.
+class Fault extends Error {}
+const fault = (why) => { throw new Fault(why); };
 // The problems of a file's text, collected: each { at, why }, `at` its line (0 for the whole file,
 // before every line; Infinity for what is missing, after every line). Refused once, all of them.
 export const MAX_PROBLEMS = 40;
@@ -96,9 +102,27 @@ const refuseAll = (problems) => {
 const json = (path) => { try { return JSON.parse(readFileSync(path, 'utf8')); } catch { return refuse(`${path} is not JSON`); } };
 const moduleOf = (file) => file.slice('lean/'.length, -'.lean'.length).split('/').join('.');
 
+// THE HEAD'S ENTRY FOR ONE PATH (PERF-1, 2026-12): `git ls-tree -l -z <head> -- <path>` in a blobless depth-1 fetch
+// of the head, one NUL-ended record per entry, `<mode> <type> <object> <size>	<path>` (size `-` for a tree). The
+// recursive tree of the head through the API grew with the repository (44k entries, ~11 MB of JSON, Nov 2026) and was
+// about to pass both the run's 20 MB download cap (a FAULT on every run) and GitHub's 100k-entry truncation (a REFUSED
+// on every run). A listing that cannot be read is a FAULT, never a refusal of the pull request.
+const LS_TREE_RE = /^([0-7]{6}) (blob|tree|commit) ([0-9a-f]{40}) +(-|[0-9]+)	([^ ]+)$/;
+export function parseLsTree(text) {
+  if (typeof text !== 'string') fault('the listing of the head commit could not be read');
+  const recs = text.split(' ');
+  if (recs.at(-1) !== '') fault('the listing of the head commit is not NUL-terminated (it must come from git ls-tree -l -z)');
+  return recs.slice(0, -1).map((r) => {
+    const m = LS_TREE_RE.exec(r);
+    if (!m) fault('the listing of the head commit could not be read (it must come from git ls-tree -l -z)');
+    return { mode: m[1], type: m[2], sha: m[3], size: m[4] === '-' ? null : Number(m[4]), path: m[5] };
+  });
+}
+
 // The pull request must add exactly one file, the allowed kind, as a plain file, and nothing else.
-// Read from the API's own answers: the pull request, its file list, the tree of its head commit.
-export function checkPr(pr, files, tree, repo, defaultBranch) {
+// Read from the API's own answers (the pull request, its file list) and from the head commit's own entry for that
+// file (`entries`: parseLsTree of the head listing; an object { tree: [...] } is read the same way).
+export function checkPr(pr, files, entries, repo, defaultBranch) {
   if (pr?.state !== 'open') refuse('the pull request is not open');
   if (pr.base?.repo?.full_name !== repo) refuse('the pull request is not against this repository');
   if (pr.base?.ref !== defaultBranch) refuse(`the pull request is not against ${defaultBranch}`);
@@ -116,12 +140,15 @@ export function checkPr(pr, files, tree, repo, defaultBranch) {
   if (typeof f.filename !== 'string' || !outsideFile(f.filename)) refuse(FILE_SAY);
   if (f.status !== 'added') refuse(`the file must be added, not ${f.status}`);
   if (!SHA_RE.test(f.sha ?? '')) refuse('the file list names no content hash');
-  // The tree says what kind of entry it is. 100644 is a plain file: a symbolic link is 120000,
-  // an executable 100755, a submodule 160000, and each is refused.
-  if (tree?.truncated) refuse('the tree of the head commit is too large to read whole');
-  const entries = (tree?.tree ?? []).filter((e) => e.path === f.filename);
-  if (entries.length !== 1) refuse('the file is not in the tree of the head commit');
-  const e = entries[0];
+  // The head's entry says what kind of entry it is. 100644 is a plain file: a symbolic link is 120000,
+  // an executable 100755, a submodule 160000, and each is refused. An incomplete listing is the run's own
+  // failure, a FAULT, never a refusal the contributor could not fix (COR-1).
+  if (entries?.truncated) fault('the listing of the head commit came back incomplete; nothing was judged');
+  const list = Array.isArray(entries) ? entries : entries?.tree;
+  if (!Array.isArray(list)) fault('no listing of the head commit was given; nothing was judged');
+  const found = list.filter((e) => e?.path === f.filename);
+  if (found.length !== 1) refuse('the file is not in the tree of the head commit');
+  const e = found[0];
   if (e.type !== 'blob' || e.mode !== '100644') refuse('the file must be a plain file (not a link, not executable)');
   if (e.sha !== f.sha) refuse('the file list and the tree disagree about the content');
   if (!Number.isInteger(e.size) || e.size < 1 || e.size > MAX_BYTES) refuse(`the file must be between 1 and ${MAX_BYTES} bytes`);
@@ -645,7 +672,8 @@ const put = (dir, name, value) => writeFileSync(join(dir, name), value);
 const main = () => {
   const [cmd, ...a] = process.argv.slice(2);
   if (cmd === 'pr' && a.length === 6) {
-    const r = checkPr(json(a[0]), json(a[1]), json(a[2]), a[3], a[4]);
+    let listing; try { listing = readFileSync(a[2], 'utf8'); } catch { fault('the listing of the head commit could not be read'); }
+    const r = checkPr(json(a[0]), json(a[1]), parseLsTree(listing), a[3], a[4]);
     for (const [k, v] of Object.entries(r)) put(a[5], `pr.${k}`, `${v}\n`);
   } else if ((cmd === 'gap' && (a.length === 4 || a.length === 5)) || (cmd === 'gap-of-file' && a.length === 3)) {
     const byId = cmd === 'gap';
@@ -721,6 +749,7 @@ if (!ranAsScript(import.meta.url, process.argv[1]) && process.argv[1] && /(^|[\/
 }
 if (ranAsScript(import.meta.url, process.argv[1])) {
   try { main(); } catch (e) {
+    if (e instanceof Fault) { process.stdout.write(`FAULT: ${e.message}\n`); process.exit(3); }
     if (!(e instanceof Refused)) throw e;
     process.stdout.write(e.message.split('\n').map((l) => `REFUSED: ${l}\n`).join(''));
     process.exit(1);

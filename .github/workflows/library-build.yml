@@ -117,15 +117,24 @@ jobs:
             [ -z "$bad" ] || { echo "REFUSED: every changed file must be ADDED under lean/PEqualNP/Library/ and end in .lean (a modified file is refused: its dependents would not be rebuilt); not: $(printf '%s' "$bad" | tr '\n' ' ')"; exit 1; }
           fi
           # Each path in the head's own tree: a plain file (mode 100644, never a link or an executable), at most 512 KiB.
-          get "git/trees/$head?recursive=1" "$W/api/tree.json"
-          [ "$(jq -r '.truncated' "$W/api/tree.json")" = false ] || { echo "FAULT: the head's tree came back truncated"; exit 1; }
-          : > "$W/in/files.txt"
+          # Read with plain git from a blobless depth-1 fetch of the head (PERF-1, 2026-12), one path at a time, never the
+          # API's recursive tree of the head: that grew with the repository and was about to pass the 20 MB cap of get()
+          # and GitHub's 100k-entry truncation. The paths passed LIB_PATH or DEFS_PATH above, and git takes them literally.
+          git init -q "$W/head"
+          git -C "$W/head" remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          git -C "$W/head" config remote.origin.promisor true
+          git -C "$W/head" config remote.origin.partialclonefilter blob:none
+          git -C "$W/head" fetch -q --no-tags --depth 1 --filter=blob:none origin "refs/pull/$PR/head" || { echo "FAULT: the head could not be fetched"; exit 1; }
+          [ "$(git -C "$W/head" rev-parse FETCH_HEAD)" = "$head" ] || { echo "FAULT: the head of the pull request moved while it was read"; exit 1; }
+          : > "$W/in/files.txt"; tab=$(printf '\t')
           jq -r '.[].filename' "$W/api/files.json" | while IFS= read -r f; do
-            e=$(jq -c --arg p "$f" '[.tree[] | select(.path == $p)]' "$W/api/tree.json")
-            [ "$(printf '%s' "$e" | jq 'length')" = 1 ] && [ "$(printf '%s' "$e" | jq -r '.[0].type + " " + .[0].mode')" = "blob 100644" ] \
-              || { echo "REFUSED: $f is not one plain file in the head commit"; exit 1; }
-            [ "$(printf '%s' "$e" | jq -r '.[0].size')" -le 524288 ] || { echo "REFUSED: $f is larger than 512 KiB"; exit 1; }
-            blob=$(printf '%s' "$e" | jq -r '.[0].sha'); printf '%s' "$blob" | grep -Eqx '[0-9a-f]{40}' || { echo "REFUSED: $f has no blob id"; exit 1; }
+            # One line `<mode> <type> <blob> <size>\t<path>` for the path, or nothing when the head has no such path.
+            e=$(git -C "$W/head" --literal-pathspecs ls-tree -l "$head" -- "$f") || { echo "FAULT: the head commit could not be listed"; exit 1; }
+            [ -n "$e" ] && [ "$(printf '%s\n' "$e" | wc -l)" = 1 ] && [ "${e#*"$tab"}" = "$f" ] || { echo "REFUSED: $f is not one plain file in the head commit"; exit 1; }
+            set -- ${e%%"$tab"*}
+            [ "$#" = 4 ] && [ "$1 $2" = "100644 blob" ] || { echo "REFUSED: $f is not one plain file in the head commit"; exit 1; }
+            printf '%s' "$4" | grep -Eqx '[0-9]+' && [ "$4" -le 524288 ] || { echo "REFUSED: $f is larger than 512 KiB"; exit 1; }
+            blob=$3; printf '%s' "$blob" | grep -Eqx '[0-9a-f]{40}' || { echo "REFUSED: $f has no blob id"; exit 1; }
             printf '%s %s\n' "$blob" "$f" >> "$W/in/files.txt"
           done
           printf '%s\n' "$head" > "$W/in/head"; printf '%s\n' "$base" > "$W/in/base"
