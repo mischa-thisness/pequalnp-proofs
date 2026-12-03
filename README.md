@@ -75,7 +75,15 @@ The full rules for the pull request are in [CONTRIBUTING.md](CONTRIBUTING.md).
    an instance in your file cannot change what the statement means.
 5. The file imports only Mathlib and the project modules listed for the gap.
 
-A run ends with one line: `ACCEPTED (check) ...` or `REJECTED (<reason>): ...`.
+A run starts with `CHECKER check-lean <n>`, the checker's version, and ends with one line:
+`ACCEPTED (check) ...` or `REJECTED (<reason>): ...`.
+
+Every check run prints one `OUTSIDE {...}` line that names the gap, pull request, file, the sha256 of the file and of
+the statement, and the provenance of the verdict: `checker_version`, `base_sha` (the commit whose checker judged),
+`toolchain` (`lean/lean-toolchain`) and `mathlib_rev` (Mathlib's revision in `lean/lake-manifest.json`). The same
+four fields are in the check record behind every read receipt. `tools/checker-versions.txt` maps each checker version
+to the sha256 of `lean/CheckLemma.lean` and `tools/check-lean.mjs`, so a verdict can be re-run with the exact checker
+after the run's log has expired.
 
 ## Run the checker yourself
 
@@ -84,7 +92,10 @@ You need Linux or macOS (on Windows: WSL2), `elan` (the Lean toolchain manager) 
     cd lean && lake exe cache get && cd ..
     node tools/check-lean.mjs lean/PEqualNP/Outside/L_gct_101.lean statement.txt check
 
-`statement.txt` holds the posted statement, as text. Never run `lake update`: Mathlib is pinned.
+`statement.txt` holds the posted statement, as text: the `statement` field of the gap's row on the desk
+(`https://pequalnp-desk.pequalnp.workers.dev/desk/row?gap=<gap id>`, the URL the check run reads), byte for byte
+with no newline added. Its sha256 is the `statement_sha256` of the verdict's `OUTSIDE` line. To re-run a recorded
+verdict, check out its `base_sha` first. Never run `lake update`: Mathlib is pinned.
 
 ## Platforms
 

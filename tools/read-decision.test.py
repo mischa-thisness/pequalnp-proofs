@@ -8,7 +8,7 @@ import atexit, hashlib, json, os, shutil, subprocess, sys, tempfile, unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__)); BASE = os.path.dirname(HERE)
 RD = os.path.join(HERE, 'read-decision.py'); RS = os.path.join(HERE, 'read-receipt.sh')
-TESTED = 'c86caf574bba762c0d098664b51b0db65cb9a79d'; OTHER = '0' * 40
+TESTED = 'fe7649403a498a4fe7cd2274f2344cfb83037115'; OTHER = '0' * 40
 HEAD = 'import Mathlib\nimport PEqualNP.Defs\n\nnamespace PEqualNP.Outside\n\n'
 TAIL = '\ntheorem L_x_1 : True := trivial\n\nend PEqualNP.Outside\n'
 VOCAB = json.loads(subprocess.run([sys.executable, '-I', RD, '--vocab'], capture_output=True, text=True).stdout)
@@ -112,7 +112,9 @@ class Receipt(unittest.TestCase):
         for n, v in (('pr.blob', self.blob), ('pr.head', 'c' * 40), ('pr.file', 'lean/PEqualNP/Outside/L_x_1.lean')): put(f'{self.d}/in/{n}', v)
         self.rec = {'pr': 41, 'gap': 'L-x-1', 'kind': 'check', 'file': 'lean/PEqualNP/Outside/L_x_1.lean', 'head': 'c' * 40, 'blob': self.blob,
                     'file_sha256': self.sha, 'statement_sha256': 'd' * 64, 'manifest_sha256': 'e' * 64, 'children': 0,
-                    'children_sha256': hashlib.sha256(b'').hexdigest(), 'last_sha256': 'f' * 64, 'verdict': 'ACCEPTED'}
+                    'children_sha256': hashlib.sha256(b'').hexdigest(), 'last_sha256': 'f' * 64, 'verdict': 'ACCEPTED',
+                    'checker_version': 'check-lean 7', 'base_sha': 'b' * 40, 'toolchain': 'leanprover/lean4:v4.36.0',
+                    'mathlib_rev': 'a' * 40}
         self.env = {**os.environ, 'GITHUB_REPOSITORY': 'open-goat/pequalnp-proofs', 'PR': '41', 'GAP': 'L-x-1', 'GITHUB_RUN_ID': '777',
                     'GITHUB_RUN_ATTEMPT': '2', 'GITHUB_SHA': 'b' * 40, 'CHECK_RECORD': json.dumps(self.rec)}
     def receipt(self, line, env=None, status='0'):
@@ -162,9 +164,12 @@ class Receipt(unittest.TestCase):
     def test_no_receipt_without_a_matching_accepted_check_record(self):
         cases = [('', 'missing (the check job writes it only on ACCEPTED)'), (json.dumps(self.rec)[:60], 'truncated'), ('null', 'null'), ('{}', 'empty object')]
         cases.append((json.dumps({k: v for k, v in self.rec.items() if k != 'last_sha256'}), 'no last line digest'))
+        cases.append((json.dumps({k: v for k, v in self.rec.items() if k != 'checker_version'}), 'no checker version'))
         for k, v in (('verdict', 'REJECTED'), ('pr', 42), ('gap', 'L-x-2'), ('head', 'e' * 40), ('blob', 'f' * 40), ('file_sha256', '0' * 64),
                      ('file', 'lean/PEqualNP/Outside/L_x_2.lean'), ('kind', 'value'), ('extra', 1), ('statement_sha256', 'x'),
-                     ('manifest_sha256', 'D' * 64), ('children', 2), ('children', 1.5), ('children_sha256', None), ('last_sha256', 'x')):
+                     ('manifest_sha256', 'D' * 64), ('children', 2), ('children', 1.5), ('children_sha256', None), ('last_sha256', 'x'),
+                     ('base_sha', 'c' * 40), ('checker_version', 'check-lean'), ('checker_version', 7), ('toolchain', 'a b'),
+                     ('toolchain', ''), ('mathlib_rev', 'A' * 40), ('mathlib_rev', None)):
             cases.append((json.dumps({**self.rec, k: v}), k))
         for rec, why in cases:
             with self.subTest(why=why):
@@ -178,6 +183,8 @@ class Receipt(unittest.TestCase):
             with self.subTest(k=k):
                 r, rc = self.receipt(self.good(), env={**self.env, k: v}); self.assertNotEqual(r.returncode, 0)
 
+PROVENANCE = {'checker_version': 'check-lean 7', 'base_sha': '9' * 40, 'toolchain': 'leanprover/lean4:v4.36.0', 'mathlib_rev': 'a' * 40}
+
 class RecordBlock(unittest.TestCase):
     """The verdict step's accepted tail, run from the workflow's own text (between the RECORD BLOCK markers), under the
     implicit step shell (errexit) and set -u, as on the runner."""
@@ -186,10 +193,11 @@ class RecordBlock(unittest.TestCase):
         a = next(i for i, l in enumerate(w) if l.strip() == '# RECORD BLOCK START (tools/read-decision.test.py runs this text). With read off nothing runs between the'.strip())
         b = next(i for i, l in enumerate(w) if l.strip() == '# RECORD BLOCK END')
         return '\n'.join(l[10:] for l in w[a:b + 1])
-    def run_tail(self, read, out=None, fake_jq=False):
+    def run_tail(self, read, out=None, fake_jq=False, provenance=True):
         d = mkdtemp(); os.makedirs(f'{d}/in')
         put(f'{d}/in/pr.head', 'c' * 40); put(f'{d}/in/pr.blob', 'b' * 40); put(f'{d}/in/gap.kind', 'check')
         put(f'{d}/checker.out', 'MANIFEST {"lemma":"L-x-1"}\nACCEPTED (check) fine\n')
+        if provenance: put(f'{d}/provenance.json', json.dumps(PROVENANCE))
         path = os.environ['PATH']
         if fake_jq:
             os.makedirs(f'{d}/bin'); put(f'{d}/bin/jq', '#!/bin/sh\nexit 1\n'); os.chmod(f'{d}/bin/jq', 0o755); path = f'{d}/bin:{path}'
@@ -213,6 +221,9 @@ class RecordBlock(unittest.TestCase):
         self.assertEqual(o['last_sha256'], hashlib.sha256(b'ACCEPTED (check) fine\n').hexdigest())
         self.assertEqual(o['manifest_sha256'], hashlib.sha256(b'MANIFEST {"lemma":"L-x-1"}\n').hexdigest())
         self.assertEqual(o['children'], 0); self.assertEqual(o['verdict'], 'ACCEPTED')
+        self.assertEqual({k: o[k] for k in PROVENANCE}, PROVENANCE)
+    def test_no_provenance_no_record(self):
+        r, rec = self.run_tail('on', provenance=False); self.assertEqual((r.returncode, r.stdout, rec), (0, '', ''))
     def test_rd2_records_the_origin_of_the_accepted_check(self):
         r, out = self.run_tail('rd-2')
         self.assertEqual(r.returncode, 0)

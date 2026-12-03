@@ -25,6 +25,7 @@
 //   MANIFEST {"rests_on":[{"module","sha256"}...],"defs":[{"module","sha256"}...]}
 // the source hash of every project module the theorem rests on and of every module of the
 // definitions root, so a later change to a helper or to a definition is visible.
+// Every judged run (one that gets past its arguments) prints `CHECKER <CHECKER_VERSION>` as its first stdout line.
 // Steps 2 to 4 are lean/CheckLemma.lean. Any other outcome is a non-zero exit:
 //   1 = REJECTED (the last line says why): the checker ran and the file is not a proof it accepts;
 //   3 = CHECKER FAULT: the checker could not judge (a missing path, a build that failed for a
@@ -51,7 +52,10 @@ import { dirname, join, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { counterRose, diedOfMemory, oomKills } from './check-lean-memory.mjs';
 
-export const CHECKER_VERSION = 'check-lean 6';   // reduce: matchers Lean writes for the theorem (match, fun ⟨..⟩) are read from the module's own data
+// THE VERSION, printed first on stdout (`CHECKER check-lean <n>`) and recorded with every verdict (authoritative.yml).
+// Any change to this file or to lean/CheckLemma.lean bumps it and appends one line to tools/checker-versions.txt
+// (tools/checker-version.test.mjs fails until both are done).
+export const CHECKER_VERSION = 'check-lean 7';   // prints its version; the check run records version, base, toolchain and Mathlib
 const DEFS_ROOT = 'PEqualNP.Defs';
 const CHECKER_LEAN_DIR = join(dirname(dirname(fileURLToPath(import.meta.url))), 'lean');
 const LEAN_DIR = process.env.PEQUALNP_REPO_ROOT ? join(process.env.PEQUALNP_REPO_ROOT, 'lean') : CHECKER_LEAN_DIR;
@@ -90,6 +94,7 @@ if (!file || !statement) fault('usage: node tools/check-lean.mjs <lean file> <st
 if (kind !== 'check' && kind !== 'refute' && kind !== 'reduce') fault(`kind must be check, refute or reduce, got "${kind}"`);
 if (!existsSync(file)) fault(`the lemma file ${file} does not exist`);
 if (!existsSync(statement)) fault(`the statement file ${statement} does not exist`);
+out(`CHECKER ${CHECKER_VERSION}`);
 // The recorded statement, as it is now. Nothing that runs later can change what is judged.
 const statementBytes = readFileSync(statement);
 

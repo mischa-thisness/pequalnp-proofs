@@ -6,7 +6,8 @@
 #   READ-RECEIPT {"authorized":...,"check":{...},...,"producer":{...},...}
 # 1. No receipt (exit 1) unless the run values, the identity this job read, the bytes (their blob again) and the check
 #    record all agree: the record must be ACCEPTED for this pull request, gap, file, head and blob, and its file_sha256
-#    (hashed by the check job before its outside step) must be the sha256 of the bytes read here.
+#    (hashed by the check job before its outside step) must be the sha256 of the bytes read here. Its provenance
+#    (ENG-5) must be well formed and its base_sha this run's base commit (GITHUB_SHA).
 # 2. The parse's line is taken only when its status is 0 and it is ONE line of at most 8192 bytes whose every field is
 #    a word of read-decision.py --vocab (run here with no data); anything else becomes the fixed HOLD with ERROR.
 # 3. producer: the git object of every file that made this receipt, at this base, for the intake's allowlist.
@@ -20,9 +21,11 @@ printf '%s %s' "$blob" "$head" | grep -Eqx '[0-9a-f]{40} [0-9a-f]{40}' || { echo
 printf '%s' "$path" | grep -Eqx 'lean/PEqualNP/Outside/[A-Za-z0-9_]{1,200}\.lean' || { echo "READ-JOB: malformed path; no receipt"; exit 1; }
 [ "$(git hash-object "$f")" = "$blob" ] || { echo "READ-JOB: the bytes are not the named blob; no receipt"; exit 1; }
 sha=$(sha256sum "$f" | cut -d' ' -f1)
-[ "${#CHECK_RECORD}" -le 2000 ] && printf '%s' "$CHECK_RECORD" | jq -e --argjson pr "$PR" --arg gap "$GAP" --arg path "$path" --arg head "$head" --arg blob "$blob" --arg sha "$sha" '
+[ "${#CHECK_RECORD}" -le 2000 ] && printf '%s' "$CHECK_RECORD" | jq -e --argjson pr "$PR" --arg gap "$GAP" --arg path "$path" --arg head "$head" --arg blob "$blob" --arg sha "$sha" --arg base "$GITHUB_SHA" '
     def h64: type == "string" and test("^[0-9a-f]{64}$");
-    (keys == ["blob","children","children_sha256","file","file_sha256","gap","head","kind","last_sha256","manifest_sha256","pr","statement_sha256","verdict"])
+    (keys == ["base_sha","blob","checker_version","children","children_sha256","file","file_sha256","gap","head","kind","last_sha256","manifest_sha256","mathlib_rev","pr","statement_sha256","toolchain","verdict"])
+    and .base_sha == $base and (.checker_version | type == "string" and test("^check-lean [0-9]+$"))
+    and (.toolchain | type == "string" and test("^[A-Za-z0-9._/:+-]{1,100}$")) and (.mathlib_rev | type == "string" and test("^[0-9a-f]{40}$"))
     and .verdict == "ACCEPTED" and .pr == $pr and .gap == $gap and .file == $path and .head == $head and .blob == $blob and .file_sha256 == $sha
     and (.kind | IN("check","refute","reduce")) and (.statement_sha256 | h64) and (.manifest_sha256 | h64) and (.children_sha256 | h64) and (.last_sha256 | h64)
     and (.children | type == "number" and floor == .) and (if .kind == "reduce" then (.children >= 2 and .children <= 4) else .children == 0 end)' > /dev/null 2>&1 \

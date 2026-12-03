@@ -14,7 +14,7 @@ import unittest
 TOOLS = Path(__file__).resolve().parent
 DECISION = TOOLS / 'read-decision.py'
 SHADOW = TOOLS / 'read-col0-shadow.py'
-JUDGE = 'c86caf574bba762c0d098664b51b0db65cb9a79d'
+JUDGE = 'fe7649403a498a4fe7cd2274f2344cfb83037115'
 STEM = 'L_balance_1'
 NAME = 'PEqualNP.Outside.' + STEM
 HEADER = f'theorem {NAME} (nₐ : Nat) : 0 - nₐ = 0 - nₐ :=\n'
@@ -184,7 +184,9 @@ class Replay(unittest.TestCase):
             (folder / field).write_text(value)
         record = dict(pr=7, gap='L-balance', kind='check', file=path, head=head, blob=blob, file_sha256=sha,
                       children=0, statement_sha256='a' * 64, last_sha256='b' * 64, manifest_sha256='c' * 64,
-                      children_sha256=hashlib.sha256(b'').hexdigest(), verdict='ACCEPTED')
+                      children_sha256=hashlib.sha256(b'').hexdigest(), verdict='ACCEPTED',
+                      checker_version='check-lean 7', base_sha=self.base_id, toolchain='leanprover/lean4:v4.36.0',
+                      mathlib_rev='a' * 40)
         env = dict(os.environ, PR='7', GAP='L-balance', READ=version, CHECK_ORIGIN=f'{run}.2',
                    GITHUB_RUN_ID=str(run), GITHUB_RUN_ATTEMPT='2', GITHUB_SHA=self.base_id,
                    GITHUB_REPOSITORY='team/test', CHECK_RECORD=json.dumps(record))

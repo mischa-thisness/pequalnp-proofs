@@ -215,6 +215,18 @@ jobs:
           # named them (next step).
           git -C "$W/base" sparse-checkout set --no-cone '/*' '!/lean/PEqualNP/Outside/*'
           [ -f "$W/base/lean/lakefile.toml" ] && [ -f "$W/base/lean/CheckLemma.lean" ] || { echo "FAULT: the base checkout was not widened"; exit 1; }
+          # PROVENANCE (ENG-5), read from the base before any outside code runs: the checker's version (the
+          # CHECKER_VERSION line of tools/check-lean.mjs), the base commit, the toolchain (lean/lean-toolchain) and the
+          # Mathlib revision (lean/lake-manifest.json). The OUTSIDE line and the check record carry them, so a verdict
+          # names what judged it after the run's log has expired. Each value must match a fixed pattern.
+          cv=$(sed -n "s/^export const CHECKER_VERSION = '\([^']*\)'.*/\1/p" "$W/base/tools/check-lean.mjs")
+          tc=$(cat "$W/base/lean/lean-toolchain")
+          mr=$(jq -r '[.packages[] | select(.name == "mathlib") | .rev] | if length == 1 then .[0] else "" end' "$W/base/lean/lake-manifest.json")
+          printf '%s\n' "$cv" | grep -Eqx 'check-lean [0-9]+' && printf '%s\n' "$tc" | grep -Eqx '[A-Za-z0-9._/:+-]{1,100}' \
+            && printf '%s\n' "$mr" | grep -Eqx '[0-9a-f]{40}' || { echo "FAULT: the base's checker version, toolchain or Mathlib revision could not be read"; exit 1; }
+          jq -cn --arg cv "$cv" --arg b "$GITHUB_SHA" --arg tc "$tc" --arg mr "$mr" \
+            '{checker_version: $cv, base_sha: $b, toolchain: $tc, mathlib_rev: $mr}' > "$RUNNER_TEMP/provenance.json"
+          echo "provenance: $(cat "$RUNNER_TEMP/provenance.json")"
 
       - name: Download that one file as data
         env:
@@ -748,11 +760,14 @@ jobs:
           # posted text byte for byte with no newline added, which is the form the hub hashes.
           # Every value was validated or computed by this run, and jq builds the JSON. It is
           # printed unquoted and before the quoted block, so no quoted line can pass for it.
+          # After the six fields above, ADDED (ENG-5): checker_version, base_sha, toolchain and mathlib_rev, from
+          # provenance.json, written before any outside code ran (the widen step).
           fsha=$(awk -v p="base/$file" '$2 == p { print $1 }' "$RUNNER_TEMP/before.sha256")
           ssha=$(awk '$2 == "in/statement.txt" { print $1 }' "$RUNNER_TEMP/before.sha256")
+          prov=$(jq -ce 'select(type == "object")' "$RUNNER_TEMP/provenance.json" 2>/dev/null) || prov='{}'
           if printf '%s %s' "$fsha" "$ssha" | grep -Eqx '[0-9a-f]{64} [0-9a-f]{64}'; then
             echo "OUTSIDE $(jq -cn --arg lemma "$GAP" --argjson pr "$PR" --arg file "$file" --arg f "$fsha" --arg s "$ssha" --arg k "$(cat "$W/in/gap.kind")" \
-              '{lemma: $lemma, pr: $pr, file: $file, file_sha256: $f, statement_sha256: $s, kind: $k}')"
+              --argjson p "$prov" '{lemma: $lemma, pr: $pr, file: $file, file_sha256: $f, statement_sha256: $s, kind: $k} + $p')"
           fi
           # The output can quote the proof file. It is printed with workflow commands switched
           # off, so a line in it cannot pass for an instruction to the runner.
@@ -846,7 +861,8 @@ jobs:
               ( set +e
                 # Only validated or before-the-outside-step values, and digests of exactly the lines this step prints for
                 # the hub (each without its "  | ", with one newline): the MANIFEST line(s), the CHILD lines and their
-                # count, and the last line as the "last line" section prints it.
+                # count, and the last line as the "last line" section prints it. With them the provenance (ENG-5:
+                # checker_version, base_sha, toolchain, mathlib_rev); without a readable provenance.json, no record.
                 if printf '%s %s %s %s' "$fsha" "$ssha" "$(cat "$W/in/pr.head")" "$(cat "$W/in/pr.blob")" | grep -Eqx '[0-9a-f]{64} [0-9a-f]{64} [0-9a-f]{40} [0-9a-f]{40}'; then
                   msha=$(grep -a '^MANIFEST {' "$RUNNER_TEMP/checker.out" | cut -c1-200000 | sha256sum | cut -d' ' -f1)
                   csha=$(grep -a '^CHILD ' "$RUNNER_TEMP/checker.out" | tr -d '\000-\010\013-\037\177' | cut -c1-8200 | sha256sum | cut -d' ' -f1)
@@ -854,8 +870,10 @@ jobs:
                   rec=$(jq -cnS --argjson pr "$PR" --arg gap "$GAP" --arg kind "$(cat "$W/in/gap.kind")" --arg file "$file" \
                     --arg head "$(cat "$W/in/pr.head")" --arg blob "$(cat "$W/in/pr.blob")" --arg f "$fsha" --arg s "$ssha" \
                     --arg m "$msha" --argjson n "${children:-0}" --arg c "$csha" --arg l "$lsha" \
+                    --argjson p "$(cat "$RUNNER_TEMP/provenance.json")" \
                     '{pr: $pr, gap: $gap, kind: $kind, file: $file, head: $head, blob: $blob, file_sha256: $f, statement_sha256: $s,
-                      manifest_sha256: $m, children: $n, children_sha256: $c, last_sha256: $l, verdict: "ACCEPTED"}')
+                      manifest_sha256: $m, children: $n, children_sha256: $c, last_sha256: $l, verdict: "ACCEPTED"}
+                     + ($p | {checker_version, base_sha, toolchain, mathlib_rev})')
                   if [ -n "$rec" ]; then
                     if [ "${READ:-}" = rd-2 ]; then
                       printf 'read_origin=%s.%s\n' "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
