@@ -469,7 +469,7 @@ const RAW_WORDS = new Set([
 ]);
 const sayWord = (w) => (RAW_WORDS.has(w) ? w : tok(w));
 const LIMIT = /set_option (maxRecDepth|maxHeartbeats|synthInstance\.maxSize|synthInstance\.maxHeartbeats) [0-9]+ in(?![A-Za-z0-9_])/gu;
-const INVISIBLE = /[​-‏‪-‮⁠-⁩﻿]/u;
+const INVISIBLE = /[\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]/u;
 const CONTROL = /[\u0000-\u0008\u000b-\u001f\u007f]/u;
 
 // THE % RULE (red team sign 91, 2026-11-24): a name written straight before % is a library term macro

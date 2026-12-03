@@ -384,6 +384,21 @@ test('all problems: control and invisible characters stop first and alone (red t
   wf(pj(d, 'imports.json'), '["PEqualNP.Defs"]'); wf(pj(d, 'c.lean'), `${head}import Evil.X\n-- \u0007\n`);
   assert.equal(cli('imports', pj(d, 'c.lean'), pj(d, 'imports.json'), 'lean/PEqualNP/Outside/L_x_1.lean', 'check').stdout, 'REFUSED: the file holds control characters\n');
 });
+// ENG-11: every boundary code point of the invisible ranges is refused, in a comment and in code, and the guard's own
+// source writes them as \u escapes: an editor or formatter that strips zero-width characters must not change the rule.
+const INVISIBLE_EDGES = [0x200b, 0x200f, 0x202a, 0x202e, 0x2060, 0x2069, 0xfeff];
+test('invisible characters: each boundary code point of the ranges is refused', () => {
+  for (const c of INVISIBLE_EDGES) {
+    const ch = String.fromCodePoint(c), at = `U+${c.toString(16).toUpperCase()}`;
+    assert.throws(() => checkPlainAll(`-- a${ch}b\n${thm}`), (e) => e.message === 'the file holds invisible or direction-changing characters', at);
+    assert.throws(() => run(`${thm}  exact${ch} trivial\n`), (e) => e.message === 'the file holds invisible or direction-changing characters', at);
+  }
+});
+test('invisible characters: the guard source holds no raw invisible or direction-changing character', () => {
+  const src = readFileSync(new URL('./outside-guard.mjs', import.meta.url), 'utf8');
+  const raw = [...src].filter((ch) => /[\p{Cf}\p{Zl}\p{Zp}]/u.test(ch)).map((ch) => `U+${ch.codePointAt(0).toString(16).toUpperCase()}`);
+  assert.deepEqual(raw, [], 'write these characters as \\u escapes');
+});
 test('all problems: a quoted import name is cut to 60 characters (red team C2)', () => {
   const name = `Evil.${'A'.repeat(195)}`;
   assert.throws(() => run(`import ${name}\n${thm}`), (e) => e.message === `line 4: import ${name.slice(0, 60)} is not allowed (only Mathlib and the modules the gap lists)`);
