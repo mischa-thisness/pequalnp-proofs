@@ -96,6 +96,12 @@ The description of a pull request is not read. Neither are its title, its commen
 commit messages. Only the one file is used, and only the checker judges it. Put nothing there
 that you need anyone to see.
 
+Your commit carries your git name and e-mail address, and both are public from the moment the
+pull request is opened. Use GitHub's noreply address if you want yours kept private (GitHub
+settings, Emails, "Keep my email addresses private", then
+`git config user.email <id>+<login>@users.noreply.github.com`). What `tools/pnp.sh` sends to the
+desk and to GitHub is listed in the README, under "What the tools send, and what becomes public".
+
 ## Changing the tooling
 
 Everything above is about proof files. A change to `tools/`, `.github/`, the checker (`lean/CheckLemma.lean`), the

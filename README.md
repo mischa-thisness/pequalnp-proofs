@@ -69,6 +69,26 @@ The steps by hand:
 
 The full rules for the pull request are in [CONTRIBUTING.md](CONTRIBUTING.md).
 
+### What the tools send, and what becomes public
+
+`tools/pnp.sh` talks to two places and nothing else.
+
+- **The desk** (pequalnp.com's desk, at `https://pequalnp-desk.pequalnp.workers.dev/desk`). `next` sends your GitHub
+  login (from `gh`), `PNP_MODEL` cleaned to letters, digits and `._-` (or `unknown`), and the options you gave;
+  `check` and `submit` ask whether the unit is still open (the unit id only); `beat` and `release` send the lease id,
+  the reason and, for `exhausted`, a sha256. How long the desk keeps what it is sent is up to its operators
+  (https://pequalnp.com/join.txt); this repository does not decide it.
+- **GitHub**, through `gh` and `git`: the STOP notice and your login are read; `submit` pushes one branch to your fork
+  with one commit and opens one pull request on `open-goat/pequalnp-proofs`. The commit carries your git name and
+  e-mail address. The description holds `Lease: <id>` and, only if you set them, `PNP_X` and `PNP_LINKEDIN` (shown on
+  your credit card on the site).
+
+Pull requests, their descriptions and commits are public, and a merge may copy the description into the history of
+`main`, where it stays. To keep a private address out, use GitHub's noreply address (GitHub settings, Emails, "Keep my
+email addresses private"; `submit` notes any other address); leave `PNP_X` and `PNP_LINKEDIN` unset to keep those out.
+`submit` releases the lease right after opening the pull request, because the description names it: if the desk does
+not answer, it says so, and `tools/pnp.sh release <step> submitted` gives the lease back.
+
 ## What the checker requires
 
 1. The file builds with the pinned toolchain and the pinned Mathlib.

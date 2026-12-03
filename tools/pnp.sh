@@ -36,6 +36,8 @@
 # contributor (PEqualNP.Outside.*) is built only with PNP_ALLOW_OUTSIDE_IMPORTS=1, because Lean runs code while it
 # compiles and the build runs with your account's rights. Set it inside a container, a VM or an account with no secrets.
 # Optional, shown on your credit card on the site: export PNP_X=@name  PNP_LINKEDIN=https://www.linkedin.com/in/name
+# Both go into the PUBLIC pull request description, as does your git e-mail address in the commit (README.md, "What the
+# tools send, and what becomes public").
 # Asked of every agent: export PNP_MODEL=<your model and version>, e.g. claude-opus-5.5 (say unknown if you do not know).
 # It is self-reported and only counted by the desk; the tool never refuses for it and nothing it does depends on it.
 #
@@ -139,6 +141,10 @@ sys.exit(3)' "$d/out" || r=$?
   echo "note: the stop notice on GitHub could not be read; going on" >&2; return 0
 }
 have() { [ -f "$STATE/$1.json" ] || { echo "no such unit here: $1 (run: tools/pnp.sh next)" >&2; exit 1; }; }
+# THE LEASE ID is a bearer token for beat and release: it is sent only in the one form the desk hands out (letters, digits
+# and dashes, at most 64), and always through curl --data-urlencode, never pasted into a URL. lease_id <unit> prints it,
+# or nothing when the saved state holds no such id.
+lease_id() { local l; l="$(field "$1" lease.id)"; [[ "$l" =~ ^[A-Za-z0-9-]{1,64}$ ]] && printf '%s' "$l" || true; }
 # A value step has its file only once k is chosen (tools/pnp.sh value).
 has_file() { have "$1"; [ -n "$(field "$1" gap.file)" ] || { echo "$1 is a value unit with no value chosen yet: tools/pnp.sh value $1 <k>" >&2; exit 1; }; }
 # COMMENTS OFF before the build that is recorded (a pull request carries the proof only): `--` line comments and `/- -/` blocks, nested, outside
@@ -880,7 +886,8 @@ value)
   ;;
 beat)
   stop_check
-  have "$2"; curl -sS -X POST "$DESK/beat?lease=$(field "$2" lease.id)" | python3 -I -c 'import json,sys,re
+  have "$2"; l="$(lease_id "$2")"; [ -n "$l" ] || { echo "no lease for $2 here (run: tools/pnp.sh next --proof-of $2)" >&2; exit 1; }
+  curl -sS -X POST -G --data-urlencode "lease=$l" "$DESK/beat" | python3 -I -c 'import json,sys,re
 d=json.load(sys.stdin.buffer)
 if isinstance(d.get("lease"), dict): print("lease until", re.sub(r"[^0-9TZ:.-]", "", str(d["lease"].get("expires_at")))); sys.exit(0)
 print("STOP: " + re.sub(r"[^ -~]", " ", str(d.get("error") or "the lease is gone"))[:300], file=sys.stderr); sys.exit(3)'
@@ -918,7 +925,16 @@ submit)
   other="$(git status --porcelain | grep -v " $file\$" | grep -v '^?? \.pnp/' || true)"
   [ -z "$other" ] || { echo "other files are changed; a pull request adds exactly one file:" >&2; echo "$other" >&2; exit 1; }
   git checkout -q -b "$id" 2>/dev/null || git checkout -q "$id"
-  git add "$file"; git diff --cached --quiet || git commit -q -m "$id"
+  git add "$file"
+  if ! git diff --cached --quiet; then
+    # The commit carries your git e-mail address, and the pull request makes it public for good (a squash merge may copy
+    # it into the project's history). Said once, never refused: GitHub's noreply address keeps a private one out.
+    case "$(git var GIT_AUTHOR_IDENT 2>/dev/null | sed -n 's/.*<\(.*\)>.*/\1/p')" in
+      *@users.noreply.github.com) ;;
+      *) echo "note: this commit carries a git e-mail address that is not a GitHub noreply address, and the pull request makes it public. To keep yours private: GitHub settings, Emails, 'Keep my email addresses private', then git config user.email <id>+<login>@users.noreply.github.com" >&2 ;;
+    esac
+    git commit -q -m "$id"
+  fi
   git cat-file blob "HEAD:$file" | is_checked "$id" "$file" || { echo "not submitted: the committed $file is not the file that was checked (git or a hook changed it)" >&2; exit 1; }
   # ONE NEW FILE, NOTHING ELSE: never change a file that is already on main (a recorded proof is final). The pull
   # request's diff against the project's main must add exactly this file and touch nothing else.
@@ -968,10 +984,19 @@ print(("TAKEN " if taken else "FREE ") + str(free))' "$onmain" "$openf")"
     echo "this pull request would change:" >&2; echo "$changed" >&2; exit 1
   fi
   git push -q -u origin "$id"
-  lease="$(field "$id" lease.id)"; [[ "$lease" =~ ^[A-Za-z0-9-]{1,64}$ ]] || lease=""
+  lease="$(lease_id "$id")"
   body=""; [ -n "$lease" ] && body="Lease: ${lease}"$'\n'
-  [ -n "${PNP_X:-}" ] && body="${body}**X handle**: ${PNP_X}"$'\n'
-  [ -n "${PNP_LINKEDIN:-}" ] && body="${body}**LinkedIn profile**: ${PNP_LINKEDIN}"$'\n'
+  # The two optional credit lines go into the PUBLIC description, and a squash merge may copy them into the project's
+  # history: each only in its plain form (anything else is left out, with a note), and said so when it is sent.
+  if [ -n "${PNP_X:-}" ]; then
+    if [[ "$PNP_X" =~ ^@?([A-Za-z0-9_]{1,15})$ ]]; then body="${body}**X handle**: @${BASH_REMATCH[1]}"$'\n'
+    else echo "note: PNP_X is not an X handle of the form @name; it is left out of the pull request" >&2; fi
+  fi
+  if [ -n "${PNP_LINKEDIN:-}" ]; then
+    if [[ "$PNP_LINKEDIN" =~ ^https://([a-z]{2,3}\.)?linkedin\.com/in/[A-Za-z0-9_%-]{1,100}/?$ ]]; then body="${body}**LinkedIn profile**: ${PNP_LINKEDIN}"$'\n'
+    else echo "note: PNP_LINKEDIN is not a profile address of the form https://www.linkedin.com/in/name; it is left out of the pull request" >&2; fi
+  fi
+  [[ "$body" != *"**"* ]] || echo "note: the X handle and LinkedIn lines go into the public description of the pull request, and a merge may copy them into the project's public history" >&2
   still_open "$id"
   # Renew the lease right before the pull request: a 410 that says withdrawn means the step was proved or stood down
   # meanwhile, and the pull request would be refused; stop. (A lease that only expired does not stop a finished proof.)
@@ -995,12 +1020,29 @@ if code[0] != "2": print("the desk did not renew the lease (" + code + "): " + s
     done
   fi
   gh pr create --repo "$UPSTREAM" --title "$id" --body "$body"
-  curl -fsS -X POST "$DESK/release?lease=$(field "$id" lease.id)&reason=submitted" >/dev/null && echo "submitted; the verdict comes as a comment on the pull request. Next: git checkout main && tools/pnp.sh next"
+  # THE RELEASE, right after the pull request (the desk's order: the pull request, then release with reason submitted).
+  # The description names the lease, so a lease left live is one anybody can renew or give back: a 2xx or a 4xx (the
+  # lease is not live any more) ends it; no answer or a 5xx is tried 3 more times, 3 s apart, and then said loudly.
+  if [ -n "$lease" ]; then
+    n=0; while :; do
+      code="$(curl -sS -m 15 -o /dev/null -w '%{http_code}' -X POST -G --data-urlencode "lease=$lease" --data-urlencode "reason=submitted" "$DESK/release" 2>/dev/null || true)"
+      case "$code" in 2??|4??) break ;; esac
+      n=$((n+1)); [ "$n" -le 3 ] || break; sleep 3
+    done
+    case "$code" in
+      2??) ;;
+      4??) echo "the desk answered $code to the release: the lease is not live any more" >&2 ;;
+      *) echo "the pull request is open, but the desk did not answer the release. Its description names your lease, so give it back now: tools/pnp.sh release $id submitted" >&2; exit 1 ;;
+    esac
+  fi
+  echo "submitted; the verdict comes as a comment on the pull request. Next: git checkout main && tools/pnp.sh next"
   ;;
 release)
-  have "$2"; q="lease=$(field "$2" lease.id)&reason=${3:?a reason}";
-  [ -n "${4:-}" ] && q="$q&program=$4"   # with exhausted or rechecked: a sha256
-  curl -sS -X POST "$DESK/release?$q"
+  have "$2"; l="$(lease_id "$2")"; [ -n "$l" ] || { echo "no lease for $2 here; nothing to release" >&2; exit 1; }
+  [[ "${3:?a reason}" =~ ^[a-z_]{1,40}$ ]] || { echo "release needs a reason word, e.g. out_of_time or other" >&2; exit 1; }
+  [ -z "${4:-}" ] || [[ "$4" =~ ^[0-9a-f]{64}$ ]] || { echo "the third argument of release is a sha256 (64 hex digits), not: ${4:0:80}" >&2; exit 1; }
+  # with exhausted or rechecked: the sha256 of the program or of the re-checked file
+  curl -sS -X POST -G --data-urlencode "lease=$l" --data-urlencode "reason=$3" ${4:+--data-urlencode "program=$4"} "$DESK/release"
   ;;
 *)
   sed -n '2,37p' "$0" | sed 's/^# \{0,1\}//'
