@@ -128,20 +128,18 @@ test('malformed pins are refused before any download', () => {
   } finally { t.done(); }
 });
 
-const advisory = readFileSync(new URL('../workflows/advisory.yml', import.meta.url), 'utf8');
-test('both workflows: no unpinned installer, the same pins, no action, the script called with them', () => {
+test('the checking workflow: no unpinned installer, pinned elan, no action, the script called with the pins', () => {
   const pin = (wf, k) => { const m = wf.match(new RegExp(`^\\s+${k}: (\\S+)$`, 'm')); assert.ok(m, `no ${k}`); return m[1]; };
-  for (const [name, wf] of [['authoritative.yml', workflow], ['advisory.yml', advisory]]) {
-    assert.doesNotMatch(wf, /elan-init\.sh|releases\/latest|elan\/master/, `${name}: an unpinned installer address`);
-    assert.doesNotMatch(wf, /^\s+(?:- )?uses:/m, `${name}: uses an action`);
-    assert.match(pin(wf, 'ELAN_VERSION'), /^v\d+\.\d+\.\d+$/); assert.match(pin(wf, 'ELAN_SHA256'), /^[0-9a-f]{64}$/);
-  }
-  assert.equal(pin(advisory, 'ELAN_VERSION'), pin(workflow, 'ELAN_VERSION'), 'the two workflows pin different elan versions');
-  assert.equal(pin(advisory, 'ELAN_SHA256'), pin(workflow, 'ELAN_SHA256'), 'the two workflows pin different hashes');
+  assert.doesNotMatch(workflow, /elan-init\.sh|releases\/latest|elan\/master/, 'authoritative.yml: an unpinned installer address');
+  assert.doesNotMatch(workflow, /^\s+(?:- )?uses:/m, 'authoritative.yml: uses an action');
+  assert.match(pin(workflow, 'ELAN_VERSION'), /^v\d+\.\d+\.\d+$/); assert.match(pin(workflow, 'ELAN_SHA256'), /^[0-9a-f]{64}$/);
   assert.match(workflow, /sh "\$W\/base\/\.github\/scripts\/install-elan\.sh" "\$ELAN_VERSION" "\$ELAN_SHA256" "\$ELAN_HOME" "\$\(cat "\$W\/base\/lean\/lean-toolchain"\)" "\$W\/base\/\.github\/base\.lock"/);
-  // advisory: the script from the BASE side of the merge, never the pull request's copy.
-  assert.match(advisory, /git show 'HEAD\^1:\.github\/scripts\/install-elan\.sh' > "\$RUNNER_TEMP\/install-elan\.sh"\n\s+git show 'HEAD\^1:\.github\/base\.lock' > "\$RUNNER_TEMP\/base\.lock"\n\s+sh "\$RUNNER_TEMP\/install-elan\.sh" "\$ELAN_VERSION" "\$ELAN_SHA256" "\$HOME\/\.elan" "\$\(cat lean\/lean-toolchain\)" "\$RUNNER_TEMP\/base\.lock"/);
-  assert.doesNotMatch(advisory, /sh \.github\/scripts\/install-elan\.sh/);
+});
+// SEC-15: the advisory workflow is gone. It was switched off only by a first step that always failed, and its later
+// steps compiled the pull request's file as the runner account, with no outsider lock and no namespace: deleting that
+// one step would have brought back an unsandboxed compile of hostile code. It must not come back.
+test('advisory.yml is deleted', () => {
+  assert.equal(existsSync(new URL('../workflows/advisory.yml', import.meta.url)), false, 'advisory.yml is back');
 });
 
 const library = readFileSync(new URL('../workflows/library-build.yml', import.meta.url), 'utf8');

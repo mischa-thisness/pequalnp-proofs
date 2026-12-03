@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Guards for a pull request that adds one proof file. Used by both workflows, before anything
+// Guards for a pull request that adds one proof file. Used by the checking workflows, before anything
 // is built. Plain node, no dependencies. Every value this script hands back to the shell has
 // passed a strict pattern, so the shell never sees free text from a pull request.
 //
@@ -20,7 +20,7 @@
 // lean/PEqualNP/Outside/R_<gap>_<n>.lean, n from 1 to 999 without leading zeros, one theorem
 // T1 -> ... -> Tk -> S; it is judged only when the run asks for kind reduce AND the desk's row of S
 // carries `reductions: true`. An R_ file is refused for every other kind, an L_ file for reduce.
-// Without a kind argument (the advisory run) an R_ file is refused.
+// Without a kind argument an R_ file is refused.
 //
 // A VALUE STEP is a desk row of kind `value`: it carries no statement, but a `template` (the fleet's
 // own text) holding the token @@VALUE@@ `value_holes` times, and a bound `value_max`. A claim that the

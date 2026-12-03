@@ -71,9 +71,9 @@ A file that breaks one is refused, or waits for a person to read it.
 
 ## How it is checked
 
-1. A check runs on the pull request and prints a verdict. It is a quick answer for you. It is
-   advisory.
-2. A second check is started by the maintainers from the base branch. It takes your one file as
+1. Before you send it, `tools/pnp.sh check <step>` runs the same file rules on your machine and
+   builds the file. Nothing runs on the pull request by itself.
+2. The check is started by the maintainers from the base branch. It takes your one file as
    data, reads the statement from the desk's public list, and runs the checker of the base
    branch. Its verdict is the one that counts. The statement is data too: before anything is
    built, the check refuses one that is not plainly one Lean term (a tactic block, `by_elab`, a
