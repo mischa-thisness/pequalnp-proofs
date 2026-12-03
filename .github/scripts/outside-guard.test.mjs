@@ -284,6 +284,8 @@ const made = []; process.on('exit', () => { for (const d of made) rmSync(d, { re
 const mkdtempSync = (prefix) => { const d = mkdtemp(prefix); made.push(d); return d; };
 // A file path on every platform (a URL's pathname is /C:/... on Windows, which node cannot open).
 const GUARD = fileURLToPath(new URL('./outside-guard.mjs', import.meta.url));
+// The guard reads its text rules from this file beside it: a copy of the guard takes a copy of the rules along.
+const GUARD_RULES = fileURLToPath(new URL('./outside-rules.json', import.meta.url));
 const cli = (...args) => spawnSync(process.execPath, [GUARD, ...args], { encoding: 'utf8' });
 test('reduce cli: gap with kind reduce writes gap.kind reduce; without reductions it is refused', () => {
   const d = mkdtempSync(pj(tmpdir(), 'guard-reduce-'));
@@ -607,13 +609,13 @@ import { ranAsScript } from './outside-guard.mjs';
       const d = mkdtempSync(pj(tmpdir(), 'guard-path-')); fixtures(d);
       let g;
       if (dirName === null) { g = pj(d, 'linked-guard.mjs'); symlinkSync(GUARD, g); }
-      else { mkdirSync(pj(d, dirName)); g = pj(d, dirName, 'outside-guard.mjs'); cpSync(GUARD, g); }
+      else { mkdirSync(pj(d, dirName)); g = pj(d, dirName, 'outside-guard.mjs'); cpSync(GUARD, g); cpSync(GUARD_RULES, pj(d, dirName, 'outside-rules.json')); }
       every((...args) => spawnSync(process.execPath, [g, ...args], { encoding: 'utf8' }), d);
     });
   }
   test('guard shows its work: through a symlinked FOLDER as well (the Mac /tmp case)', () => {
     const d = mkdtempSync(pj(tmpdir(), 'guard-dirlink-')); fixtures(d);
-    mkdirSync(pj(d, 'real')); cpSync(GUARD, pj(d, 'real', 'outside-guard.mjs')); symlinkSync(pj(d, 'real'), pj(d, 'link'));
+    mkdirSync(pj(d, 'real')); cpSync(GUARD, pj(d, 'real', 'outside-guard.mjs')); cpSync(GUARD_RULES, pj(d, 'real', 'outside-rules.json')); symlinkSync(pj(d, 'real'), pj(d, 'link'));
     every((...args) => spawnSync(process.execPath, [pj(d, 'link', 'outside-guard.mjs'), ...args], { encoding: 'utf8' }), d);
   });
   test('guard shows its work: a run that names the guard but does not reach main is a FAULT, exit 3', () => {
@@ -953,13 +955,15 @@ test('statement guard: the CLI writes no statement.txt for a refused statement',
     assert.throws(() => readFileSync(pj(out, 'statement.txt')));
   } finally { rmSync(d, { recursive: true, force: true }); }
 });
-// PARITY with tools/pnp.sh: the same forbidden words, and its python `why` gives the same verdict on every sample.
+// PARITY with tools/pnp.sh: the same forbidden words (both read statement_words of outside-rules.json), and its python
+// `why` gives the same verdict on every sample.
 const PNP = readFileSync(fileURLToPath(new URL('../../tools/pnp.sh', import.meta.url)), 'utf8');
-test('statement guard: the forbidden words are tools/pnp.sh\'s, exactly', () => {
-  const m = /^FORBIDDEN = set\(\(([\s\S]*?)\)\.split\(\)\)$/m.exec(PNP);
-  assert.ok(m, 'tools/pnp.sh has no FORBIDDEN = set((...).split()) line');
-  const words = [...m[1].matchAll(/"([^"]*)"/g)].map((x) => x[1]).join('').split(/\s+/).filter(Boolean);
-  assert.deepEqual([...STATEMENT_FORBIDDEN].sort(), [...new Set(words)].sort());
+const REPO = fileURLToPath(new URL('../../', import.meta.url));
+test('statement guard: the forbidden words are the shared rules\' statement_words, and tools/pnp.sh reads the same list', () => {
+  const rules = JSON.parse(readFileSync(new URL('./outside-rules.json', import.meta.url), 'utf8'));
+  assert.deepEqual([...STATEMENT_FORBIDDEN], rules.statement_words);
+  assert.match(PNP, /^FORBIDDEN = set\(R\["statement_words"\]\)/m, 'tools/pnp.sh does not take its statement words from the shared rules');
+  assert.doesNotMatch(PNP, /^FORBIDDEN = set\(\(/m, 'tools/pnp.sh holds its own copy of the statement words again');
 });
 const py = spawnSync('python3', ['-I', '-c', 'print(1)'], { encoding: 'utf8' });
 test('statement guard: tools/pnp.sh\'s python why gives the same verdict on every sample', { skip: (py.error || py.status !== 0) && 'python3 is not installed' }, () => {
@@ -967,7 +971,8 @@ test('statement guard: tools/pnp.sh\'s python why gives the same verdict on ever
   assert.ok(body, 'tools/pnp.sh has no guard_py heredoc');
   const prog = `${body[1]}\nsamples = json.loads(sys.stdin.read())\nprint(json.dumps([why(s) for s in samples]))\n`;
   const samples = [...STATEMENT_SAMPLES.map(([s]) => s), 'eval% 1 = 1', 'unsafeBaseIO (pure True) = pure True', '(by exact 6 = 6)'];
-  const r = spawnSync('python3', ['-I', '-X', 'utf8', '-c', prog], { input: JSON.stringify(samples), encoding: 'utf8' });
+  // argv as pnp.sh gives it: the state folder, then the clone's root (where the shared rules are read).
+  const r = spawnSync('python3', ['-I', '-X', 'utf8', '-c', prog, tmpdir(), REPO], { input: JSON.stringify(samples), encoding: 'utf8' });
   assert.equal(r.status, 0, r.stderr);
   const theirs = JSON.parse(r.stdout);
   samples.forEach((s, i) => assert.equal(statementWhy(s), theirs[i], JSON.stringify(s)));

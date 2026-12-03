@@ -43,6 +43,38 @@ import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, writeFi
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+// THE TEXT RULES (ENG-8): the forbidden list, the words quoted raw, the four limit options, the size limit, the control
+// and invisible characters, the statement guard's words and the value token are DATA in outside-rules.json beside this
+// file, which tools/pnp.sh reads too, so the two cannot drift apart. The file is checked for shape here; one that
+// cannot be read, or has the wrong shape, is a FAULT (exit 3): nothing is judged without the rules.
+const HEX_RE = /^[0-9A-F]{4,6}$/;
+function loadRules() {
+  try {
+    const r = JSON.parse(readFileSync(new URL('./outside-rules.json', import.meta.url), 'utf8'));
+    const words = (a) => Array.isArray(a) && a.length > 0 && a.every((w) => typeof w === 'string' && w.length > 0);
+    const ranges = (a) => Array.isArray(a) && a.every((x) => Array.isArray(x) && x.length === 2 && x.every((h) => HEX_RE.test(h)) && parseInt(x[0], 16) <= parseInt(x[1], 16) && parseInt(x[1], 16) <= 0x10ffff);
+    const v = r?.value;
+    const ok = Number.isInteger(r?.max_bytes) && r.max_bytes > 0
+      && words(r.limit_options) && r.limit_options.every((o) => /^[A-Za-z][A-Za-z.]*$/.test(o))
+      && words(r.forbidden) && words(r.raw_words) && words(r.statement_words)
+      && ranges(r.control_ranges) && ranges(r.invisible_ranges)
+      && typeof v?.token === 'string' && /^@@[A-Z]+@@$/.test(v.token)
+      && Number.isInteger(v.max_holes) && v.max_holes >= 1
+      // the value file names (VALUE_RE, V_FILE_RE) carry at most four digits
+      && Number.isInteger(v.max_value) && v.max_value >= 0 && v.max_value <= 9999;
+    if (!ok) throw new Error('a field is missing or has the wrong shape');
+    new RegExp(r.forbidden.join('|'), 'u');
+    return r;
+  } catch (e) {
+    process.stdout.write(`FAULT: the guard's rules file .github/scripts/outside-rules.json cannot be read (${String(e?.message ?? e).slice(0, 200)})\n`);
+    process.exit(3);
+  }
+}
+export const RULES = loadRules();
+// A character class of the rules' inclusive code point ranges (hex strings), as \u{...} escapes.
+const rangeClass = (ranges) => new RegExp(`[${ranges.map(([a, b]) => `\\u{${a}}-\\u{${b}}`).join('')}]`, 'u');
+const LIMIT_OPTIONS = RULES.limit_options.map((o) => o.replaceAll('.', '\\.')).join('|');
+
 // An outside file: L_<gap>.lean (a proof or refutation) or R_<gap>_<n>.lean (a reduction).
 export const FILE_RE = /^lean\/PEqualNP\/Outside\/(L_[a-z0-9_]+|R_[a-z0-9_]+_[1-9][0-9]{0,2})\.lean$/;
 export const L_FILE_RE = /^lean\/PEqualNP\/Outside\/L_[a-z0-9_]+\.lean$/;
@@ -51,8 +83,8 @@ export const R_FILE_RE = /^lean\/PEqualNP\/Outside\/R_[a-z0-9_]+_[1-9][0-9]{0,2}
 // reads FILE_RE, and value files stay on the squash landing path until it is taught the name.
 export const VALUE_RE = /^(0|[1-9][0-9]{0,3})$/;
 export const V_FILE_RE = /^lean\/PEqualNP\/Outside\/V_[a-z0-9_]+__k(0|[1-9][0-9]{0,3})\.lean$/;
-export const VALUE_TOKEN = '@@VALUE@@';
-export const MAX_HOLES = 16;
+export const VALUE_TOKEN = RULES.value.token;
+export const MAX_HOLES = RULES.value.max_holes;
 const outsideFile = (f) => FILE_RE.test(f) || V_FILE_RE.test(f);
 export const KINDS = ['check', 'refute', 'reduce'];
 const FILE_SAY = 'the one file must be lean/PEqualNP/Outside/L_<gap>.lean (or R_<gap>_<n>.lean, n from 1 to 999, for a reduction; or V_<gap>__k<k>.lean for a value step)';
@@ -68,7 +100,7 @@ export function checkFileKind(file, kind) {
 }
 export const GAP_RE = /^L-[a-z0-9]+(-[a-z0-9]+)*$/;
 export const MODULE_RE = /^PEqualNP(\.[A-Za-z][A-Za-z0-9_]*)+$/;
-export const MAX_BYTES = 512 * 1024;
+export const MAX_BYTES = RULES.max_bytes;
 const SHA_RE = /^[0-9a-f]{40}$/;
 const LOGIN_RE = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})(\[bot\])?$/;
 
@@ -244,14 +276,12 @@ export function checkClaims(v, file) {
 // THE STATEMENT GUARD, on the runner (SEC-1, 2026-12). The statement is fetched from the desk and handed to the verifier,
 // which elaborates it in the process that prints ACCEPTED; Lean runs code while it elaborates (`by`, `by_elab`, `run_tac`,
 // `name%` elaborators), so the desk's text is never trusted to be plain. The rule is tools/pnp.sh's `why` (and the
-// desk's statementWhy), word for word: keep the three in step (outside-guard.test.mjs compares the word lists). A
+// desk's statementWhy), word for word: the words are statement_words in outside-rules.json, which pnp.sh reads too;
+// keep the desk and lean/CheckLemma.lean's statementForbidden in step (tools/outside-rules.test.py compares them). A
 // statement is written only when it is plainly ONE TERM: brackets nest and close; none of # " ` $ « » or a control or
 // format character; no comment, no @[, no character literal; no tactic block and no word that starts a command or runs
 // code. Returns null when the statement passes, else the reason.
-export const STATEMENT_FORBIDDEN = new Set(('by by_elab run_tac run_cmd run_elab run_meta native_decide native unsafe implemented_by extern initialize builtin_initialize '
-  + 'macro macro_rules syntax elab elab_rules notation notation3 infix infixl infixr prefix postfix def theorem lemma example abbrev instance axiom opaque '
-  + 'structure class inductive attribute set_option open import namespace section end mutual deriving simproc dsimproc termination_by decreasing_by '
-  + 'Lean IO EIO BaseIO System reduceBool reduceNat ofReduceBool ofReduceNat evalExpr unsafeIO unsafeBaseIO unsafeEIO unsafeCast').split(' '));
+export const STATEMENT_FORBIDDEN = new Set(RULES.statement_words);
 const STATEMENT_CLOSE = { '(': ')', '[': ']', '{': '}', '⟨': '⟩', '⦃': '⦄', '⟦': '⟧', '‹': '›' };
 const STATEMENT_CONTROL_RE = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Co}]/u;
 export function statementWhy(s) {
@@ -346,7 +376,7 @@ export function checkGap(gaps, pick, file, want) {
 export function valueGap(g, file, want) {
   if (want !== undefined && want !== 'check') refuse(`gap ${g.id} is a value step; it is judged only by a run of kind check, not ${want}`);
   const say = `the one file of a value step is lean/PEqualNP/Outside/V_<gap>__k<k>.lean, k the value claimed, written in plain digits with no leading zero`;
-  if (!Number.isInteger(g.value_max) || g.value_max < 0 || g.value_max > 9999) refuse(`gap ${g.id} is a value step with a malformed value_max`);
+  if (!Number.isInteger(g.value_max) || g.value_max < 0 || g.value_max > RULES.value.max_value) refuse(`gap ${g.id} is a value step with a malformed value_max`);
   if (!V_FILE_RE.test(file)) refuse(`gap ${g.id} is a value step, and ${file} is not a value file; ${say}`);
   const k = /__k([^_/.]*)\.lean$/.exec(file)?.[1] ?? '';
   if (!VALUE_RE.test(k)) refuse(`the value in the file name is not a plain numeral; ${say}`);
@@ -439,38 +469,19 @@ function importProblems(bytes, allowed, problems) {
 //      eighteen, each for a comment line or a small enumerated type.)
 //   3. KNOWN LIMIT: the list cannot be complete. What it misses meets the sandbox.
 // The only attributes are `@[simp]` and `@[local simp]`; the only options are four limits.
-const B = String.raw`(?<![A-Za-z0-9_])`, A = String.raw`(?![A-Za-z0-9_])`;
-const FORBIDDEN = new RegExp([
-  String.raw`"|[«»]|simproc|builtin_|native|bv_decide|ofReduce|reduceNat|reduceBool`,
-  '|' + B + String.raw`(Lean|System|IO|Elab|Meta|Lake|FS|Process|EIO)` + A,
-  String.raw`|_root_|RealWorld|BaseIO|include_str|notation|[A-Za-z_][A-Za-z0-9_']*[A-Za-z0-9_']%|polyrith|initialize|run_cmd|run_tac|run_elab|run_meta|by_elab`,
-  '|' + B + String.raw`elab|` + B + String.raw`macro|` + B + 'syntax' + A + '|' + B + 'attribute' + A,
-  '|' + B + 'axiom' + A + '|' + B + 'opaque' + A + String.raw`|unsafe|` + B + 'partial' + A + String.raw`|sorry|` + B + 'admit' + A,
-  String.raw`|#[a-z_][a-z_]{2,}|implemented_by|extern`,
-  String.raw`|` + '`' + String.raw`\([a-z]+\||\$\(|%\[|@\[|register_|declare_|lcProof|lcUnreachable|` + B + 'infix|' + B + 'prefix' + A + '|' + B + 'postfix' + A,
-  String.raw`|set_option|binder_predicate|unif_hint|^\s*add_\w+|unseal|compile_inductive|irreducible_def|proof_wanted|mk_iff_of_inductive_prop`,
-].join(''), 'u');
+// The list is `forbidden` in outside-rules.json, one alternative per entry, joined in order.
+const FORBIDDEN = new RegExp(RULES.forbidden.join('|'), 'u');
 // The four limit options, wherever they stand, are taken out before the list is asked; every
 // other set_option, at column 0 or indented, is refused by it.
 // The matched word is printed raw only when it is EXACTLY one of these literals of our own rules
-// (string equality); any other match goes through tok() (red team, 2026-11-24).
-const RAW_WORDS = new Set([
-  '"', '«', '»', '$(', '%[', '@[', '`(tactic|', '`(term|', '`(command|', '`(conv|', '`(doElem|',
-  '#eval', '#check', '#print', '#reduce', '#synth', '#exit', '#help', '#lint', '#guard', '#guard_msgs',
-  '#find', '#simp', '#norm_num', '#conv', '#where', '#time', '#check_failure', '#adaptation_note',
-  'simproc', 'builtin_', 'native', 'bv_decide', 'ofReduce', 'reduceNat', 'reduceBool',
-  'Lean', 'System', 'IO', 'Elab', 'Meta', 'Lake', 'FS', 'Process', 'EIO',
-  '_root_', 'RealWorld', 'BaseIO', 'include_str', 'notation', 'polyrith', 'initialize',
-  'run_cmd', 'run_tac', 'run_elab', 'run_meta', 'by_elab', 'elab', 'macro', 'syntax', 'attribute',
-  'axiom', 'opaque', 'unsafe', 'partial', 'sorry', 'admit', 'implemented_by', 'extern',
-  'register_', 'declare_', 'lcProof', 'lcUnreachable', 'infix', 'prefix', 'postfix',
-  'set_option', 'binder_predicate', 'unif_hint', 'unseal', 'compile_inductive', 'irreducible_def',
-  'proof_wanted', 'mk_iff_of_inductive_prop',
-]);
+// (string equality, raw_words in outside-rules.json); any other match goes through tok() (red team, 2026-11-24).
+const RAW_WORDS = new Set(RULES.raw_words);
 const sayWord = (w) => (RAW_WORDS.has(w) ? w : tok(w));
-const LIMIT = /set_option (maxRecDepth|maxHeartbeats|synthInstance\.maxSize|synthInstance\.maxHeartbeats) [0-9]+ in(?![A-Za-z0-9_])/gu;
-const INVISIBLE = /[\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]/u;
-const CONTROL = /[\u0000-\u0008\u000b-\u001f\u007f]/u;
+const LIMIT = new RegExp(`set_option (${LIMIT_OPTIONS}) [0-9]+ in(?![A-Za-z0-9_])`, 'gu');
+// A limit option set for the whole file (no `in`), alone on its line.
+const LIMIT_ALONE = new RegExp(`^\\s*set_option (${LIMIT_OPTIONS}) [0-9]+\\s*$`, 'u');
+const INVISIBLE = rangeClass(RULES.invisible_ranges);
+const CONTROL = rangeClass(RULES.control_ranges);
 
 // THE % RULE (red team sign 91, 2026-11-24): a name written straight before % is a library term macro
 // (eval% evaluates code while the file elaborates; type_of%, decl_name% and their kind), so a NAME of two or
@@ -493,7 +504,7 @@ function plainProblems(text, problems) {
     let hint = m && /^add_/.test(m[0].trim()) ? '; a line may not BEGIN with a name that starts with add_ (the library\'s commands do): if this is a lemma of yours used in a proof, put it after other text on the line or rename it' : '';
     // A limit option set for the whole file (no `in`) is refused, as before; the sentence names the
     // one fix, so an honest prover passes in one push (red team, 2026-11-23: the rule stays narrow).
-    if (m && /^\s*set_option (maxRecDepth|maxHeartbeats|synthInstance\.maxSize|synthInstance\.maxHeartbeats) [0-9]+\s*$/u.test(line)) hint = '; a limit option holds only for one declaration: write it as set_option <option> <value> in, directly before the declaration that needs it';
+    if (m && LIMIT_ALONE.test(line)) hint = '; a limit option holds only for one declaration: write it as set_option <option> <value> in, directly before the declaration that needs it';
     // bv_decide calls a SAT solver while the file builds; honest contributors reach for it on the
     // packed-column statements (a repeated honest mistake). The line says what to use instead.
     if (m && m[0].trim() === 'bv_decide') hint = '; bv_decide runs a SAT solver as the file builds, so use tactics the kernel checks alone, e.g. decide (small sizes), simp, omega, rfl';
@@ -524,7 +535,7 @@ const W = (words) => new RegExp(String.raw`(?<![\p{L}\p{N}_.'!?])(?:${words})(?!
 const SCOPE_WORD = W('namespace|section|end|mutual');
 const SCOPE_LINE = new RegExp(String.raw`^(?:(namespace) (${ID})|(noncomputable section|section)(?: (${ID}))?|(end)(?: (${ID}))?|(mutual))[ \t]*$`, 'u');
 const AFTER_THEOREM = W('def|theorem|lemma|abbrev|instance|structure|class|inductive|coinductive|example|opaque|axiom|noncomputable|private|protected|partial|unsafe|variable|universe|attribute|export|deriving|alias|local|scoped|omit|include|mk_iff_of_inductive_prop');
-const TOP_LIMIT = /^set_option (maxRecDepth|maxHeartbeats|synthInstance\.maxSize|synthInstance\.maxHeartbeats) [0-9]+ in[ \t]*$/u;
+const TOP_LIMIT = new RegExp(`^set_option (${LIMIT_OPTIONS}) [0-9]+ in[ \\t]*$`, 'u');
 
 // The text with every comment blanked (same length, line breaks kept). No string literal can
 // stand in a file that passed checkPlain, so a comment opener is always one.

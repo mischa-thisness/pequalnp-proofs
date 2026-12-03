@@ -37,7 +37,7 @@ for _ in $(seq 100); do [ -s "$t/port" ] && break; sleep 0.1; done
 export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t GIT_ALLOW_PROTOCOL=file
 export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="url.$t/no-host.git.insteadOf" GIT_CONFIG_VALUE_0="https://github.com/open-goat/pequalnp-proofs.git"
 printf '#!/bin/sh\ncase "$*" in *contents/STOP*) echo "gh: Not Found (HTTP 404)" >&2; exit 1;; esac\necho tester\n' > "$t/bin/gh"; chmod +x "$t/bin/gh"
-R="$t/repo"; git init -q "$R"; mkdir -p "$R/tools"; cp "$here/pnp.sh" "$R/tools/"
+R="$t/repo"; git init -q "$R"; mkdir -p "$R/tools"; cp "$here/pnp.sh" "$R/tools/"; mkdir -p "$R/.github/scripts"; cp "$here/../.github/scripts/outside-rules.json" "$R/.github/scripts/"
 pnp() { set +e; (cd "$R" && PATH="$t/bin:$PATH" PNP_DESK="http://127.0.0.1:$port" PNP_MODEL=claude-opus-5.5 /bin/bash tools/pnp.sh "$@") >"$t/out" 2>"$t/err"; rc=$?; set -e; }
 fail() { echo "FAIL $1"; cat "$t/out" "$t/err" "$LOG"; exit 1; }
 # 1. leased: the query carries the model and gap=<id>; the unit's state and skeleton are written

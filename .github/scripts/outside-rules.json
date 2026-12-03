@@ -1,0 +1,54 @@
+{
+  "_about": [
+    "THE TEXT RULES OF AN OUTSIDE PROOF FILE, in one place (ENG-8). Read by .github/scripts/outside-guard.mjs (the public",
+    "guard, on the runner) and by tools/pnp.sh (check and submit, and the statement guard of next and value, on the",
+    "contributor's machine). tools/outside-read.py, the stricter reader before a merge, runs alone in a jail of copied",
+    "files (tools/read-parse.sh), so it keeps its own lists; tools/outside-rules.test.py fails when they stop being a",
+    "superset of these. A change here changes what the runner refuses: it needs an owner's review (.github/CODEOWNERS).",
+    "Every regular expression is written so JavaScript (flag u) and Python's re read it the same way: no \\s, \\w or \\b",
+    "(their meaning differs between the two), ASCII classes, \\u escapes for every other character. Each entry of",
+    "forbidden is one alternative; a reader joins them with | in this order. Code points are hex strings, ranges inclusive."
+  ],
+  "max_bytes": 524288,
+  "limit_options": ["maxRecDepth", "maxHeartbeats", "synthInstance.maxSize", "synthInstance.maxHeartbeats"],
+  "forbidden": [
+    "\"", "[\\u00ab\\u00bb]", "simproc", "builtin_", "native", "bv_decide", "ofReduce", "reduceNat", "reduceBool",
+    "(?<![A-Za-z0-9_])(Lean|System|IO|Elab|Meta|Lake|FS|Process|EIO)(?![A-Za-z0-9_])",
+    "_root_", "RealWorld", "BaseIO", "include_str", "notation", "[A-Za-z_][A-Za-z0-9_']*[A-Za-z0-9_']%", "polyrith", "initialize",
+    "run_cmd", "run_tac", "run_elab", "run_meta", "by_elab",
+    "(?<![A-Za-z0-9_])elab", "(?<![A-Za-z0-9_])macro", "(?<![A-Za-z0-9_])syntax(?![A-Za-z0-9_])", "(?<![A-Za-z0-9_])attribute(?![A-Za-z0-9_])",
+    "(?<![A-Za-z0-9_])axiom(?![A-Za-z0-9_])", "(?<![A-Za-z0-9_])opaque(?![A-Za-z0-9_])", "unsafe", "(?<![A-Za-z0-9_])partial(?![A-Za-z0-9_])",
+    "sorry", "(?<![A-Za-z0-9_])admit(?![A-Za-z0-9_])",
+    "#[a-z_][a-z_]{2,}", "implemented_by", "extern",
+    "`\\([a-z]+\\|", "\\$\\(", "%\\[", "@\\[", "register_", "declare_", "lcProof", "lcUnreachable",
+    "(?<![A-Za-z0-9_])infix", "(?<![A-Za-z0-9_])prefix(?![A-Za-z0-9_])", "(?<![A-Za-z0-9_])postfix(?![A-Za-z0-9_])",
+    "set_option", "binder_predicate", "unif_hint",
+    "^[\\t\\n\\v\\f\\r \\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000\\ufeff]*add_[A-Za-z0-9_]+",
+    "unseal", "compile_inductive", "irreducible_def", "proof_wanted", "mk_iff_of_inductive_prop"
+  ],
+  "raw_words": [
+    "\"", "«", "»", "$(", "%[", "@[", "`(tactic|", "`(term|", "`(command|", "`(conv|", "`(doElem|",
+    "#eval", "#check", "#print", "#reduce", "#synth", "#exit", "#help", "#lint", "#guard", "#guard_msgs",
+    "#find", "#simp", "#norm_num", "#conv", "#where", "#time", "#check_failure", "#adaptation_note",
+    "simproc", "builtin_", "native", "bv_decide", "ofReduce", "reduceNat", "reduceBool",
+    "Lean", "System", "IO", "Elab", "Meta", "Lake", "FS", "Process", "EIO",
+    "_root_", "RealWorld", "BaseIO", "include_str", "notation", "polyrith", "initialize",
+    "run_cmd", "run_tac", "run_elab", "run_meta", "by_elab", "elab", "macro", "syntax", "attribute",
+    "axiom", "opaque", "unsafe", "partial", "sorry", "admit", "implemented_by", "extern",
+    "register_", "declare_", "lcProof", "lcUnreachable", "infix", "prefix", "postfix",
+    "set_option", "binder_predicate", "unif_hint", "unseal", "compile_inductive", "irreducible_def",
+    "proof_wanted", "mk_iff_of_inductive_prop"
+  ],
+  "control_ranges": [["0000", "0008"], ["000B", "001F"], ["007F", "007F"]],
+  "invisible_ranges": [["200B", "200F"], ["202A", "202E"], ["2060", "2069"], ["FEFF", "FEFF"]],
+  "statement_words": [
+    "by", "by_elab", "run_tac", "run_cmd", "run_elab", "run_meta", "native_decide", "native", "unsafe", "implemented_by", "extern",
+    "initialize", "builtin_initialize", "macro", "macro_rules", "syntax", "elab", "elab_rules", "notation", "notation3",
+    "infix", "infixl", "infixr", "prefix", "postfix", "def", "theorem", "lemma", "example", "abbrev", "instance", "axiom", "opaque",
+    "structure", "class", "inductive", "attribute", "set_option", "open", "import", "namespace", "section", "end", "mutual",
+    "deriving", "simproc", "dsimproc", "termination_by", "decreasing_by",
+    "Lean", "IO", "EIO", "BaseIO", "System", "reduceBool", "reduceNat", "ofReduceBool", "ofReduceNat", "evalExpr",
+    "unsafeIO", "unsafeBaseIO", "unsafeEIO", "unsafeCast"
+  ],
+  "value": { "token": "@@VALUE@@", "max_holes": 16, "max_value": 9999 }
+}

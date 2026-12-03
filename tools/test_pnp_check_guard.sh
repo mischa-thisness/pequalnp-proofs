@@ -11,7 +11,7 @@ here="$(cd "$(dirname "$0")" && pwd)"; guard="$here/../.github/scripts/outside-g
 export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t GIT_ALLOW_PROTOCOL=file
 export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="url.$t/no-host.git.insteadOf" GIT_CONFIG_VALUE_0="https://github.com/open-goat/pequalnp-proofs.git"
 mkdir -p "$t/bin"; printf '#!/bin/sh\ncase "$*" in *contents/STOP*) echo "gh: Not Found (HTTP 404)" >&2; exit 1;; esac\necho tester\n' > "$t/bin/gh"; printf '#!/bin/sh\necho "$2" >> "$LAKED"\n' > "$t/bin/lake"; chmod +x "$t/bin/gh" "$t/bin/lake"; export LAKED="$t/laked"
-R="$t/repo"; mkdir -p "$R/tools" "$R/lean/PEqualNP/Outside" "$R/.pnp"; git -C "$R" init -q; cp "$here/pnp.sh" "$R/tools/"; printf '.pnp/\ntools/\n' >> "$R/.git/info/exclude"
+R="$t/repo"; mkdir -p "$R/tools" "$R/lean/PEqualNP/Outside" "$R/.pnp"; git -C "$R" init -q; cp "$here/pnp.sh" "$R/tools/"; mkdir -p "$R/.github/scripts"; cp "$here/../.github/scripts/outside-rules.json" "$R/.github/scripts/"; printf '.pnp/\ntools/\n.github/\n' >> "$R/.git/info/exclude"
 F=lean/PEqualNP/Outside/L_x_1.lean; M=PEqualNP.Outside.L_x_1
 state() { python3 -c 'import json,sys; print(json.dumps({"gap":{"id":"L-x-1","file":sys.argv[1],"module":sys.argv[2],"imports":["PEqualNP.Defs"]},"lease":{"id":"abc"}}))' "$1" "$2" > "$R/.pnp/L-x-1.json"; }
 pnp() { set +e; (cd "$R" && PATH="$t/bin:$PATH" PNP_DESK="http://127.0.0.1:9" /bin/bash tools/pnp.sh "$@") >"$t/out" 2>"$t/err"; rc=$?; set -e; }
@@ -68,8 +68,10 @@ echo "rules: $n refusals, all problems at once, a clean file built, --allow-sorr
 
 # PARITY. The guard's own test inputs are recorded by running its test file against a recording copy of the guard.
 command -v node >/dev/null || { echo "SKIPPED parity: node is not installed, so the guard cannot be run here"; exit 1; }
-G="$t/g"; mkdir -p "$G" "$t/c"; cp "$guard" "$G/outside-guard.mjs"
-sed -e "s#'./outside-guard.mjs'#'./shim.mjs'#g" -e "s#'node:test'#'./nt.mjs'#" "$here/../.github/scripts/outside-guard.test.mjs" > "$G/t.mjs"
+G="$t/g"; mkdir -p "$G" "$t/c"; cp "$guard" "$G/outside-guard.mjs"; cp "$here/../.github/scripts/outside-rules.json" "$G/"   # the guard reads its rules beside it
+# The test file reads tools/pnp.sh at its top level by a path relative to itself: point that at this tools folder.
+sed -e "s#'./outside-guard.mjs'#'./shim.mjs'#g" -e "s#'node:test'#'./nt.mjs'#" -e "s#fileURLToPath(new URL('../../tools/pnp.sh', import.meta.url))#'$here/pnp.sh'#" \
+  "$here/../.github/scripts/outside-guard.test.mjs" > "$G/t.mjs"
 echo 'export const test = (name, fn) => { try { fn(); } catch {} };' > "$G/nt.mjs"
 cat > "$G/shim.mjs" <<'JS'
 import * as G from './outside-guard.mjs';
@@ -129,7 +131,7 @@ k=0; while [ "$k" -lt "$count" ]; do tidy "$t/c/$k.lean" >/dev/null 2>&1 || true
 node "$G/verdict.mjs" "$t/c" "$count"
 src="$(format_py)"; same=0; refusedn=0; k=0
 while [ "$k" -lt "$count" ]; do
-  python3 -I -c "$src" "$t/c/$k.lean" "$(cat "$t/c/$k.rel")" "$t/c/$k.json" 2>"$t/c/$k.err" && : || :
+  python3 -I -c "$src" "$t/c/$k.lean" "$(cat "$t/c/$k.rel")" "$t/c/$k.json" "$here/../.github/scripts/outside-rules.json" 2>"$t/c/$k.err" && : || :
   grep '^REFUSED: ' "$t/c/$k.err" > "$t/c/$k.local" || true
   cmp -s "$t/c/$k.local" "$t/c/$k.guard" || { echo "FAIL parity on case $k ($(cat "$t/c/$k.rel")):"; cat -v "$t/c/$k.lean" | head -20; echo "--- guard"; cat "$t/c/$k.guard"; echo "--- check"; cat "$t/c/$k.err"; exit 1; }
   [ -s "$t/c/$k.guard" ] && refusedn=$((refusedn+1)); same=$((same+1)); k=$((k+1))

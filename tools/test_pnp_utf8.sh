@@ -42,7 +42,7 @@ F1=lean/PEqualNP/Outside/L_x_1.lean; F2=lean/PEqualNP/Outside/V_x_2__k3.lean
 # rw <from> <to> <text for the sorry line> <line end>: the proof put in, written as bytes
 rw() { python3 -c 'import sys; a,b,new,end=sys.argv[1:]; d=open(a,"rb").read().decode().replace("  sorry\n", new.replace("\\n","\n")); open(b,"wb").write(d.replace("\n", end.replace("\\r","\r").replace("\\n","\n")).encode())' "$@"; }
 # run <name> <env...>: a fresh clone, next and value, a proof in place of sorry, check, submit; keep what came out
-run() { local n="$1"; shift; local R="$t/$n"; git clone -q "$t/up" "$R"; mkdir -p "$R/tools"; cp "$here/pnp.sh" "$R/tools/"; printf '.pnp/\ntools/\n' >> "$R/.git/info/exclude"
+run() { local n="$1"; shift; local R="$t/$n"; git clone -q "$t/up" "$R"; mkdir -p "$R/tools"; cp "$here/pnp.sh" "$R/tools/"; mkdir -p "$R/.github/scripts"; cp "$here/../.github/scripts/outside-rules.json" "$R/.github/scripts/"; printf '.pnp/\ntools/\n.github/\n' >> "$R/.git/info/exclude"
   p() { (cd "$R" && env "$@" PATH="$t/bin:$PATH" PNP_DESK="http://127.0.0.1:$port" PUSHED="$t/$n.pushed" /bin/bash tools/pnp.sh "${ARGS[@]}") >"$t/$n.out" 2>"$t/$n.err" || { echo "FAIL $n: ${ARGS[*]}"; cat "$t/$n.out" "$t/$n.err"; exit 1; }; }
   cp "$t/www/next1" "$t/www/next"; ARGS=(next); p "$@"; grep -q 'Größe ≤ ∀' "$t/$n.out" && grep -q '⟨a, b⟩ «names»' "$t/$n.out" || { echo "FAIL $n: next printed"; cat "$t/$n.out"; exit 1; }
   cp "$R/$F1" "$t/$n.skel1"; cp "$t/www/next2" "$t/www/next"; ARGS=(next); p "$@"; grep -q 'AND ∧, OR ∨' "$t/$n.out" || { echo "FAIL $n: next (value) printed"; cat "$t/$n.out"; exit 1; }

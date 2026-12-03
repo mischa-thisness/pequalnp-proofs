@@ -53,17 +53,18 @@ jobs:
           [ "$DEFAULT_BRANCH" = "main" ] || { echo "REFUSED: this job lands on main only"; exit 1; }
           [ "${#LAND_LIST}" -le 40000 ] || { echo "REFUSED: the list is too long"; exit 1; }
 
-      - name: Take OUR two script files only, not the tree (plain git, no stored credential)
+      - name: Take OUR two script files and the guard's rules only, not the tree (plain git, no stored credential)
         shell: bash
         run: |
           set -euo pipefail
           # The tree holds every merged outside file; nothing here runs them, and they need not be on this
-          # job's disk at all (red team, 20:13Z): a blobless fetch of the run's commit, then the two files.
+          # job's disk at all (red team, 20:13Z): a blobless fetch of the run's commit, then the two files, and the text
+          # rules outside-guard.mjs reads beside itself (outside-rules.json; without it the guard is a FAULT).
           git init -q "$RUNNER_TEMP/base"
           git -C "$RUNNER_TEMP/base" remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
           git -C "$RUNNER_TEMP/base" fetch -q --depth 1 --filter=blob:none origin "$GITHUB_SHA"
           mkdir -p "$RUNNER_TEMP/scripts"
-          for f in land-by-push.mjs outside-guard.mjs; do
+          for f in land-by-push.mjs outside-guard.mjs outside-rules.json; do
             git -C "$RUNNER_TEMP/base" show "$GITHUB_SHA:.github/scripts/$f" > "$RUNNER_TEMP/scripts/$f"
           done
           ls "$RUNNER_TEMP/scripts"

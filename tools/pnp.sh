@@ -62,6 +62,8 @@ if [ -n "${PNP_DESK:-}" ]; then
 fi
 UPSTREAM=open-goat/pequalnp-proofs
 ROOT="$(git rev-parse --show-toplevel)"
+# The text rules of a proof file, shared with the public guard (.github/scripts/outside-guard.mjs reads the same file).
+RULES="$ROOT/.github/scripts/outside-rules.json"
 # Every python3 here runs isolated (-I): a json.py or re.py in the folder this is run from is never loaded.
 STATE="$ROOT/.pnp"; mkdir -p "$STATE"
 need() { command -v "$1" >/dev/null 2>&1 || { echo "missing: $1 ($2)" >&2; exit 1; }; }
@@ -182,15 +184,23 @@ PY
 # the file only when its bytes, and then the committed bytes, are those. is_checked <step> <file> reads bytes on stdin.
 sha() { python3 -I -c 'import hashlib,sys; print(hashlib.sha256(sys.stdin.buffer.read()).hexdigest())'; }
 is_checked() { [ -f "$STATE/$1.checked" ] && [ "$(cat "$STATE/$1.checked")" = "$(sha) $2" ]; }
-# The public guard takes a file of 1 to 524288 bytes (MAX_BYTES, .github/scripts/outside-guard.mjs); so does this.
+# The public guard takes a file of 1 to max_bytes bytes (outside-rules.json, read by .github/scripts/outside-guard.mjs); so does this.
 size_ok() {
+  max="$(python3 -I -c 'import json,sys; print(int(json.load(open(sys.argv[1], encoding="utf-8"))["max_bytes"]))' "$RULES" 2>/dev/null)"     || { echo "missing: $RULES, the guard's rules (run tools/pnp.sh from a clone of the project)" >&2; exit 1; }
   bytes="$(wc -c < "$ROOT/$1" | tr -d ' ')"
-  [ "$bytes" -ge 1 ] && [ "$bytes" -le 524288 ] || { echo "refused: $1 is $bytes bytes; a proof file must be 1 to 524288 bytes" >&2; exit 1; }
+  [ "$bytes" -ge 1 ] && [ "$bytes" -le "$max" ] || { echo "refused: $1 is $bytes bytes; a proof file must be 1 to $max bytes" >&2; exit 1; }
 }
 # The python both `next` and `value` run first: the statement guard, the import rule and the value-step rule.
 guard_py() { cat <<'PY'
 import json, os, re, sys, unicodedata
 sys.stdout.reconfigure(encoding="utf-8"); sys.stderr.reconfigure(encoding="utf-8")  # not the machine's code page
+# The rules shared with the public guard: .github/scripts/outside-rules.json of this clone (sys.argv[2] is its root).
+def rules(path):
+    try:
+        with open(path, encoding="utf-8") as f: return json.load(f)
+    except (OSError, ValueError) as e:
+        print("missing: %s, the guard's rules (%s; run tools/pnp.sh from a clone of the project)" % (path, type(e).__name__), file=sys.stderr); sys.exit(1)
+R = rules(os.path.join(sys.argv[2], ".github", "scripts", "outside-rules.json"))
 # Everything the desk returns is DATA: printed with control characters removed, never run.
 def clean(x):
     x = x if isinstance(x, str) else json.dumps(x)
@@ -199,10 +209,7 @@ def clean(x):
 # elaborates a file, so a statement is written only when it is plainly ONE TERM: brackets nest and close (the skeleton
 # wraps it in parentheses, so it cannot end early); none of # " ` $ « » or a control character; no comment, no @[, no
 # char literal; no tactic block and no word that starts a command or runs code. Imports: PEqualNP or Mathlib modules.
-FORBIDDEN = set(("by by_elab run_tac run_cmd run_elab run_meta native_decide native unsafe implemented_by extern initialize builtin_initialize "
-  "macro macro_rules syntax elab elab_rules notation notation3 infix infixl infixr prefix postfix def theorem lemma example abbrev instance axiom opaque "
-  "structure class inductive attribute set_option open import namespace section end mutual deriving simproc dsimproc termination_by decreasing_by "
-  "Lean IO EIO BaseIO System reduceBool reduceNat ofReduceBool ofReduceNat evalExpr unsafeIO unsafeBaseIO unsafeEIO unsafeCast").split())
+FORBIDDEN = set(R["statement_words"])  # statement_words of the shared rules
 CLOSE = {"(": ")", "[": "]", "{": "}", "⟨": "⟩", "⦃": "⦄", "⟦": "⟧", "‹": "›"}
 def why(s):
     if not isinstance(s, str) or not s.strip() or len(s) > 20000: return "empty or longer than 20000 characters"
@@ -229,14 +236,14 @@ def imports_why(im):
 # A VALUE STEP (the public guard's valueGap, .github/scripts/outside-guard.mjs; keep the two in step): the template holds
 # @@VALUE@@ exactly value_holes times, each a whole term, and no other doubled at-sign; the statement is the template with
 # EVERY token replaced by the same k, and it passes the statement guard.
-TOKEN = "@@VALUE@@"
+TOKEN, MAX_HOLES, MAX_VALUE = R["value"]["token"], R["value"]["max_holes"], R["value"]["max_value"]
 VALUE_NOTE = "Find the least value k from 0 to value_max for which the statement holds, name the file with k (file_form), and prove the statement with k put in for every @@VALUE@@."
 def v_file(gid, k): return "lean/PEqualNP/Outside/V_%s__k%s.lean" % (gid[2:].replace("-", "_"), k)
 def value_why(g, k="0"):
     t, holes, vmax = g.get("template"), g.get("value_holes"), g.get("value_max")
     if not isinstance(t, str) or not t.strip(): return "a value step with no template"
-    if type(vmax) is not int or not 0 <= vmax <= 9999: return "a value step with a malformed value_max"
-    if type(holes) is not int or not 1 <= holes <= 16: return "a value step with a malformed value_holes"
+    if type(vmax) is not int or not 0 <= vmax <= MAX_VALUE: return "a value step with a malformed value_max"
+    if type(holes) is not int or not 1 <= holes <= MAX_HOLES: return "a value step with a malformed value_holes"
     if g.get("file_form") != v_file(g["id"], "<k>"): return "a value step whose file_form is not its V_ file"
     parts = t.split(TOKEN)
     if len(parts) - 1 != holes: return "the template holds %s %d time(s), not value_holes" % (TOKEN, len(parts) - 1)
@@ -341,11 +348,16 @@ PY
 # THE PUBLIC GUARD'S FILE RULES, run by check on the bytes it builds (comments already off) before lake, and by submit:
 # the file name, UTF-8, NUL, control and invisible characters, the import rule, the dangerous-by-name rule, the
 # own-namespace rule. A copy of .github/scripts/outside-guard.mjs (checkFileKind, textOf, checkProofFile) with its
-# sentences word for word, each with the one fix; tools/test_pnp_check_guard.sh holds both to the same verdicts.
+# sentences word for word, each with the one fix; tools/test_pnp_check_guard.sh holds both to the same verdicts. The
+# word lists, the limit options and the character ranges are not copied: both read .github/scripts/outside-rules.json.
 format_py() { cat <<'PY'
 import json, re, sys, unicodedata
-p, rel, st = sys.argv[1:4]; imp = json.load(open(st, encoding="utf-8"))["gap"].get("imports") or []; mod = rel[5:-5].replace("/", "."); red = "/R_" in rel
-sys.stderr.reconfigure(encoding="utf-8"); allow = sys.argv[4:] == ["--allow-sorry"]  # check --allow-sorry: the sorry rule alone is skipped; submit never passes it
+p, rel, st, rp = sys.argv[1:5]; imp = json.load(open(st, encoding="utf-8"))["gap"].get("imports") or []; mod = rel[5:-5].replace("/", "."); red = "/R_" in rel
+sys.stderr.reconfigure(encoding="utf-8"); allow = sys.argv[5:] == ["--allow-sorry"]  # check --allow-sorry: the sorry rule alone is skipped; submit never passes it
+try: R = json.load(open(rp, encoding="utf-8"))  # the rules shared with the public guard (.github/scripts/outside-rules.json)
+except (OSError, ValueError) as e: print("missing: %s, the guard's rules (%s; run tools/pnp.sh from a clone of the project)" % (rp, type(e).__name__), file=sys.stderr); sys.exit(1)
+cls = lambda rs: re.compile("[" + "".join(re.escape(chr(int(a, 16))) + "-" + re.escape(chr(int(b, 16))) for a, b in rs) + "]")
+CTRL, INVIS = cls(R["control_ranges"]), cls(R["invisible_ranges"])
 WS = "\t\n\v\f\r \u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff"; S = "[" + WS + "]"
 def tok(x):  # the guard's tok(): 60 UTF-16 units, each one outside [A-Za-z0-9._'] read as ?
     u = str(x).encode("utf-16-le", "surrogatepass")[:120]
@@ -357,8 +369,8 @@ try: t = open(p, "rb").read().decode("utf-8")
 except UnicodeDecodeError: stop("the file is not UTF-8 text", "save the file as UTF-8 text")
 t = t[1:] if t.startswith("\ufeff") else t  # the guard's TextDecoder drops a leading byte order mark
 if "\0" in t: stop("the file holds a NUL byte", "delete the NUL byte")
-if re.search("[\x00-\x08\x0b-\x1f\x7f]", re.sub(r"\r?\n", "", t)): stop("the file holds control characters", "delete the control characters (tabs and line breaks are fine)")
-if re.search("[\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]", t): stop("the file holds invisible or direction-changing characters", "delete the invisible characters")
+if CTRL.search(re.sub(r"\r?\n", "", t)): stop("the file holds control characters", "delete the control characters (tabs and line breaks are fine)")
+if INVIS.search(t): stop("the file holds invisible or direction-changing characters", "delete the invisible characters")
 L = [l[:-1] if l.endswith("\r") else l for l in t.split("\n")]; P = []; i = 0; th = 0; note = lambda at, why: P.append((at, why))
 while i < len(L) and (not L[i].strip(WS) or re.fullmatch(r"import ([A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*)*)[ \t]*", L[i])):
     n = L[i].strip(WS) and L[i].split(" ")[1].rstrip(" \t")
@@ -366,12 +378,9 @@ while i < len(L) and (not L[i].strip(WS) or re.fullmatch(r"import ([A-Za-z][A-Za
     i += 1
 for k in range(i, len(L)):
     if re.search(r"(^|[^A-Za-z0-9_])import([^A-Za-z0-9_]|$)", L[k]): note(k + 1, 'line %d: the word "import" after the import lines (imports are plain lines at the top, one module each)' % (k + 1))
-B, A, LIM = r"(?<![A-Za-z0-9_])", r"(?![A-Za-z0-9_])", r"set_option (maxRecDepth|maxHeartbeats|synthInstance\.maxSize|synthInstance\.maxHeartbeats) [0-9]+"
-FORB = re.compile(r'"|[«»]|simproc|builtin_|native|bv_decide|ofReduce|reduceNat|reduceBool|' + B + "(Lean|System|IO|Elab|Meta|Lake|FS|Process|EIO)" + A
-  + r"|_root_|RealWorld|BaseIO|include_str|notation|[A-Za-z_][A-Za-z0-9_']*[A-Za-z0-9_']%|polyrith|initialize|run_cmd|run_tac|run_elab|run_meta|by_elab|" + B + "elab|" + B + "macro|" + B + "syntax" + A
-  + "|" + B + "attribute" + A + "|" + B + "axiom" + A + "|" + B + "opaque" + A + "|unsafe|" + B + "partial" + A + "|sorry|" + B + "admit" + A + r"|#[a-z_][a-z_]{2,}|implemented_by|extern|`\([a-z]+\||\$\(|%\[|@\["
-  + "|register_|declare_|lcProof|lcUnreachable|" + B + "infix|" + B + "prefix" + A + "|" + B + "postfix" + A + "|set_option|binder_predicate|unif_hint|^" + S + "*add_[A-Za-z0-9_]+|unseal|compile_inductive|irreducible_def|proof_wanted|mk_iff_of_inductive_prop")
-RAW = set('" « » $( %[ @[ `(tactic| `(term| `(command| `(conv| `(doElem| #eval #check #print #reduce #synth #exit #help #lint #guard #guard_msgs #find #simp #norm_num #conv #where #time #check_failure #adaptation_note simproc builtin_ native bv_decide ofReduce reduceNat reduceBool Lean System IO Elab Meta Lake FS Process EIO _root_ RealWorld BaseIO include_str notation polyrith initialize run_cmd run_tac run_elab run_meta by_elab elab macro syntax attribute axiom opaque unsafe partial sorry admit implemented_by extern register_ declare_ lcProof lcUnreachable infix prefix postfix set_option binder_predicate unif_hint unseal compile_inductive irreducible_def proof_wanted mk_iff_of_inductive_prop'.split())
+# The dangerous-by-name list, the words quoted raw and the four limit options: the shared rules, as the guard reads them.
+A, LIM = r"(?![A-Za-z0-9_])", "set_option (" + "|".join(re.escape(o) for o in R["limit_options"]) + ") [0-9]+"
+FORB, RAW = re.compile("|".join(R["forbidden"])), set(R["raw_words"])
 for k, l in enumerate(L):
     m = FORB.search(re.sub(r"@\[(local )?simp\]", "", re.sub(LIM + " in" + A, "", l.replace("sorry", "xxxxx") if allow else l)))
     if m:
@@ -474,7 +483,7 @@ PY
   if [ "$r" = 5 ]; then cp "$STATE/.take.json" "$STATE/.last.json"; python3 -I -c "$(guard_py)"$'\n'"$(next_py)" "$STATE" "$ROOT" || exit 1
   elif [ "$r" != 0 ]; then exit "$r"; fi
 }
-format_ok() { python3 -I -c "$(format_py)" "$ROOT/$2" "$2" "$STATE/$1.json" ${3:+"$3"} || exit 1; }
+format_ok() { python3 -I -c "$(format_py)" "$ROOT/$2" "$2" "$STATE/$1.json" "$RULES" ${3:+"$3"} || exit 1; }
 # THE CAUSE (pequalnp.com hosts more than one, 2026-11-26). `--cause <id>`, anywhere on the line, picks the desk's door
 # /desk/<id>/...; without it, or with --cause pnp, nothing below runs and every command is cause pnp exactly as before.
 CAUSE=pnp

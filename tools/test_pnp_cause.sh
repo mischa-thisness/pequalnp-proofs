@@ -21,7 +21,7 @@ node "$here/test_desk_stub.mjs" "$t/desk" >"$t/stub.log" 2>&1 & srv=$!
 for _ in $(seq 50); do [ -s "$t/desk/port" ] && break; sleep 0.1; done
 port="$(cat "$t/desk/port")"; D="http://127.0.0.1:$port"
 routes() { cat > "$t/desk/routes.json"; }
-fresh() { rm -rf "$t/repo"; mkdir -p "$t/repo/tools"; git -C "$t/repo" init -q; cp "$script" "$t/repo/tools/pnp.sh"; : > "$t/desk/log"; }
+fresh() { rm -rf "$t/repo"; mkdir -p "$t/repo/tools"; git -C "$t/repo" init -q; cp "$script" "$t/repo/tools/pnp.sh"; mkdir -p "$t/repo/.github/scripts"; cp "$here/../.github/scripts/outside-rules.json" "$t/repo/.github/scripts/"; : > "$t/desk/log"; }
 run() { set +e; (cd "$t/repo" && PATH="$t/bin:$PATH" PNP_DESK="$D" /bin/bash tools/pnp.sh "$@") >"$t/out" 2>"$t/err"; rc=$?; set -e; }
 fail() { echo "FAIL: $1"; echo "--- stdout"; cat "$t/out"; echo "--- stderr"; cat "$t/err"; exit 1; }
 

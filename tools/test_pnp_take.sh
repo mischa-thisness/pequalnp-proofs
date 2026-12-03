@@ -44,7 +44,7 @@ printf '#!/bin/sh\ncase "$*" in *contents/STOP*) echo "gh: Not Found (HTTP 404)"
 pnp() { set +e; (cd "$R" && PATH="$t/bin:$PATH" PNP_DESK="http://127.0.0.1:$port" /bin/bash tools/pnp.sh "$@") >"$t/out" 2>"$t/err"; rc=$?; set -e; }
 # case <mode> <submit options> <exit> <pr: a lease line, or no> <lines expected on stderr or stdout, fixed strings>...
 case_() { local m="$1" opt="$2" want="$3" pr="$4"; shift 4; echo "$m" > "$MODE"
-  R="$t/repo-$m"; rm -rf "$R"; git clone -q "$t/up" "$R"; mkdir -p "$R/tools"; cp "$here/pnp.sh" "$R/tools/"; printf '.pnp/\ntools/\n' >> "$R/.git/info/exclude"
+  R="$t/repo-$m"; rm -rf "$R"; git clone -q "$t/up" "$R"; mkdir -p "$R/tools"; cp "$here/pnp.sh" "$R/tools/"; mkdir -p "$R/.github/scripts"; cp "$here/../.github/scripts/outside-rules.json" "$R/.github/scripts/"; printf '.pnp/\ntools/\n.github/\n' >> "$R/.git/info/exclude"
   pnp next; printf 'import Mathlib\n\ntheorem PEqualNP.Outside.L_x_1 : (1 = 1) := rfl\n' > "$R/lean/PEqualNP/Outside/L_x_1.lean"; pnp check L-x-1; [ "$rc" = 0 ] || { cat "$t/err"; exit 1; }
   : > "$LOG"; pnp submit L-x-1 $opt
   [ "$rc" = "$want" ] || { echo "FAIL $m: exit $rc, not $want"; cat "$t/out" "$t/err"; exit 1; }

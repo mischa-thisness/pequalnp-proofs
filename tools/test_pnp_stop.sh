@@ -40,7 +40,7 @@ git -C "$t/w" add -A; git -C "$t/w" commit -qm base; git -C "$t/w" push -q origi
 host() { export GHHOST="$1" GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="url.$1.insteadOf" GIT_CONFIG_VALUE_0="https://github.com/open-goat/pequalnp-proofs.git"; }
 notice() { if [ -n "$1" ]; then printf '%b' "$1" > "$t/w/STOP"; git -C "$t/w" add STOP; else git -C "$t/w" rm -q STOP; fi; git -C "$t/w" commit -qm notice; git -C "$t/w" push -q origin HEAD:main; }
 # the contributor: a clone of the project with a branch of its own, a staged change, an unstaged change and an untracked file
-R="$t/repo"; git clone -q "$t/host.git" "$R"; mkdir -p "$R/tools"; cp "$here/pnp.sh" "$R/tools/"; printf '.pnp/\ntools/\nlean/\n' >> "$R/.git/info/exclude"
+R="$t/repo"; git clone -q "$t/host.git" "$R"; mkdir -p "$R/tools"; cp "$here/pnp.sh" "$R/tools/"; mkdir -p "$R/.github/scripts"; cp "$here/../.github/scripts/outside-rules.json" "$R/.github/scripts/"; printf '.pnp/\ntools/\nlean/\n.github/\n' >> "$R/.git/info/exclude"
 git -C "$R" checkout -q -b work; echo staged > "$R/a"; git -C "$R" add a; echo unstaged >> "$R/README"; echo u > "$R/untracked"
 look() { (cd "$R" && git symbolic-ref HEAD && git rev-parse HEAD && git status --porcelain && git ls-files -s && git diff && git diff --cached && cat a README untracked); }
 look > "$t/before"

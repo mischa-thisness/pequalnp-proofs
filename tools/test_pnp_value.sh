@@ -7,7 +7,7 @@
 # every value row in it is written at k = 0 and at k = value_max and matched against valueGap.
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"; guard="$here/../.github/scripts/outside-guard.mjs"; t="$(mktemp -d)"; trap 'kill $srv 2>/dev/null || true; wait $srv 2>/dev/null || true; rm -rf "$t"' EXIT
-mkdir -p "$t/repo" "$t/bin" "$t/www"; git -C "$t/repo" init -q; mkdir -p "$t/repo/tools"; cp "$here/pnp.sh" "$t/repo/tools/"
+mkdir -p "$t/repo" "$t/bin" "$t/www"; git -C "$t/repo" init -q; mkdir -p "$t/repo/tools"; cp "$here/pnp.sh" "$t/repo/tools/"; mkdir -p "$t/repo/.github/scripts"; cp "$here/../.github/scripts/outside-rules.json" "$t/repo/.github/scripts/"
 printf '#!/bin/sh\ncase "$*" in *contents/STOP*) echo "gh: Not Found (HTTP 404)" >&2; exit 1;; esac\necho tester\n' > "$t/bin/gh"; chmod +x "$t/bin/gh"
 # The server binds port 0, so the system picks a free port, and writes the port it got: no guessed port, no clash.
 (cd "$t/www" && exec python3 -c 'import os, pathlib, sys, http.server as h; s = h.ThreadingHTTPServer(("127.0.0.1", 0), h.SimpleHTTPRequestHandler); p = sys.argv[1]; pathlib.Path(p + ".tmp").write_text(str(s.server_address[1])); os.replace(p + ".tmp", p); s.serve_forever()' "$t/port" >/dev/null 2>"$t/access") & srv=$!
@@ -100,7 +100,7 @@ pnp tidy L-meta-9507; [ ! -s "$t/out" ] || { echo "FAIL: notice on a file with n
 
 # 6. submit on a file already on main: this step's own file (value or ordinary) says it was proved first; a pull request
 #    that would change a file of a DIFFERENT step keeps the never-change-main wording.
-fresh() { R="$t/$1"; git clone -q "$t/up" "$R"; mkdir -p "$R/tools"; cp "$here/pnp.sh" "$R/tools/"; printf '.pnp/\ntools/\n' >> "$R/.git/info/exclude"; }
+fresh() { R="$t/$1"; git clone -q "$t/up" "$R"; mkdir -p "$R/tools"; cp "$here/pnp.sh" "$R/tools/"; mkdir -p "$R/.github/scripts"; cp "$here/../.github/scripts/outside-rules.json" "$R/.github/scripts/"; printf '.pnp/\ntools/\n.github/\n' >> "$R/.git/info/exclude"; }
 proof() { printf 'import Mathlib\n\ntheorem %s : (1 = 1) := rfl\n' "$2" > "$R/$1"; }
 check() { pnp check "$1" || { echo "FAIL: check"; cat "$t/out"; exit 1; }; }
 submit_says() { pnp submit "$1" && { echo "FAIL: submit went through"; cat "$t/out"; exit 1; }; grep -qF "$2" "$t/out" || { echo "FAIL: submit said:"; cat "$t/out"; exit 1; }; ! grep -qF "$3" "$t/out" || { echo "FAIL: wrong wording"; cat "$t/out"; exit 1; }; }

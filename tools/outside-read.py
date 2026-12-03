@@ -32,7 +32,8 @@ FORBIDDEN = re.compile(r"""(?x) " | [\u00ab\u00bb] | simproc | builtin_ | native
  | include_str | notation | [A-Za-z_][A-Za-z0-9_']*[A-Za-z0-9_']% | polyrith | initialize | run_cmd | run_tac | run_elab | run_meta | by_elab | \belab | \bmacro | \bsyntax\b
  | \battribute\b | set_option | \binstance\b | \baxiom\b | \bopaque\b | unsafe | \bpartial\b | sorry | \badmit\b | \#(?!\[)
  | implemented_by | extern | \bderiving\b | \bstructure\b | \binductive\b | \bclass\b | \bmutual\b | \bexport\b | \bscoped\b | \blocal\b
- | `\( | \$\( | %\[ | @\[ | register_ | declare_ | lcProof | lcUnreachable | \binfix | \bprefix\b | \bpostfix\b | binder_predicate | unif_hint | ^\s*add_\w+ | \balias\b | \bexample\b | unseal | compile_inductive | irreducible_def """)
+ | `\( | \$\( | %\[ | @\[ | register_ | declare_ | lcProof | lcUnreachable | \binfix | \bprefix\b | \bpostfix\b | binder_predicate | unif_hint | ^\s*add_\w+ | \balias\b | \bexample\b | unseal | compile_inductive | irreducible_def
+ | proof_wanted | mk_iff_of_inductive_prop """)  # every word of the public guard's list too (tools/outside-rules.test.py)
 OK_ATTR = re.compile(r"@\[(local )?simp\]")
 # SHAPES RULED SAFE BY HAND READS (operator's throughput question under 0j, 2026-11-23; every hand
 # read of these came back clean): a data type declared at column 0, and its derived instances from
