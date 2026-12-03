@@ -897,8 +897,12 @@ check)
   as="${3:-}"; [ -z "$as" ] || [ "$as" = --allow-sorry ] || { echo "unknown: $as (the one option of check is --allow-sorry)" >&2; exit 1; }
   tidy "$ROOT/$file"; size_ok "$file"; built="$(sha < "$ROOT/$file")"
   format_ok "$id" "$file" "$as"
-  outside_ok "$id" "$(field "$id" gap.module)" "$ROOT/$file"
-  (cd "$ROOT/lean" && lake build "$(field "$id" gap.module)") || exit 1
+  # lake builds the module of THIS file and nothing else: a saved module that names another file (an outside module
+  # already merged, say) would be compiled with no opt-in, so it is refused (audit SEC-8).
+  mod="$(field "$id" gap.module)"; own="${file#lean/}"; own="${own%.lean}"; own="${own//\//.}"
+  [ "$mod" = "$own" ] || { echo "refused: the desk's answer for $id names the module $mod, not $own, the module of its file $file; nothing was built" >&2; exit 1; }
+  outside_ok "$id" "$own" "$ROOT/$file"
+  (cd "$ROOT/lean" && lake build "$own") || exit 1
   [ "$(sha < "$ROOT/$file")" = "$built" ] || { echo "$file changed while it was building; run check again" >&2; exit 1; }
   [ -z "$as" ] || { echo "it builds with --allow-sorry, so nothing was recorded: this file cannot be submitted while it holds sorry; when the proof is done, run: tools/pnp.sh check $id" >&2; exit 0; }
   printf '%s %s\n' "$built" "$file" > "$STATE/$id.checked"

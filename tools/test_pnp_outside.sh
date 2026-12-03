@@ -39,4 +39,14 @@ PNP_ALLOW_OUTSIDE_IMPORTS=yes refused "an opt-in that is not 1" "PEqualNP.Outsid
 # 4. an outside module reached through a project module: refused all the same
 unit PEqualNP.Fleet.Uses; refused "an outside import through a project module" "(PEqualNP.Outside.L_z_3)"
 PNP_ALLOW_OUTSIDE_IMPORTS=1 built "an outside import through a project module, opted in"
+# 5. a desk answer whose module is another file's (a merged outside module): never built, opt-in or not
+python3 -c 'import json,sys; print(json.dumps({"gap":{"id":"L-x-1","title":"t","statement":"True","file":sys.argv[1],"module":"PEqualNP.Outside.L_y_2","imports":["PEqualNP.Defs"]},"lease":{"id":"abc","expires_at":"2099-01-01T00:00:00Z"}}))' "$F" > "$t/www/next"
+rm -f "$R/$F"; pnp next; [ "$rc" = 0 ] || { echo "FAIL: next"; cat "$t/out" "$t/err"; exit 1; }
+printf 'import Mathlib\nimport PEqualNP.Defs\n\ntheorem %s : (True) := trivial\n' "$M" > "$R/$F"
+for opt in 0 1; do
+  rm -f "$LAKED"; PNP_ALLOW_OUTSIDE_IMPORTS=$opt pnp check L-x-1
+  [ "$rc" = 1 ] && [ ! -e "$LAKED" ] && [ ! -e "$R/.pnp/L-x-1.checked" ] && grep -qF "names the module PEqualNP.Outside.L_y_2, not PEqualNP.Outside.L_x_1" "$t/err" \
+    || { echo "FAIL: a module other than the file's was not refused before lake (PNP_ALLOW_OUTSIDE_IMPORTS=$opt, exit $rc)"; cat "$t/out" "$t/err"; exit 1; }
+done
+echo "ok a module other than the file's"
 echo "pnp outside: pass"
