@@ -8,7 +8,9 @@
 //     `deriving`); no priority, no notation or other new syntax (notation, infix, macro, syntax, elab, ...), no
 //     `attribute` command except `attribute [local instance] <names>`, no `@[...]` other than reducible,
 //     instance_reducible, irreducible or inline; no set_option, axiom, sorry, unsafe, extern, implemented_by, no
-//     command that runs code (initialize, run_cmd, #eval, any `#` command). Exit 0 when every file passes; otherwise
+//     command that runs code (initialize, run_cmd, #eval, any `#` command); no string literal or «quoted» name, no
+//     `open ... renaming`, no declaration named Decidable/DecidableEq/DecidablePred/DecidableRel, no arrow after the
+//     class of an instance, and `deriving` lists on one line. Exit 0 when every file passes; otherwise
 //     exit 1 and one `REFUSED: <file>:<line>: <reason>` line per problem (at most 40).
 //
 //   node .github/scripts/defs-gate.mjs append-only <base commit> <head commit> [exceptions file]
@@ -40,12 +42,17 @@ const FORBIDDEN = [
   'notation', 'notation3', 'infix', 'infixl', 'infixr', 'prefix', 'postfix', 'macro', 'macro_rules', 'syntax', 'elab',
   'elab_rules', 'declare_syntax_cat', 'binder_predicate', 'unif_hint', 'export', 'initialize', 'builtin_initialize',
   'run_cmd', 'run_elab', 'run_meta', 'native_decide', 'ofReduceBool', 'lcProof', 'simproc', 'dsimproc',
+  // `open X renaming a → Decidable` would make an allowed class name stand for any class of X (attacker review).
+  'renaming',
 ];
+// Commands that declare a name. A definitions file never declares a name whose last part is an allowed class
+// (`namespace X` then `abbrev Decidable := Inhabited` would make `instance : Decidable ..` an Inhabited instance).
+const DECLARES = new Set(['def', 'abbrev', 'class', 'structure', 'inductive', 'opaque', 'theorem', 'lemma', 'instance', 'axiom']);
 const IDENT = /[A-Za-z_][A-Za-z0-9_'!?]*(?:\.[A-Za-z_][A-Za-z0-9_'!?]*)*/y;
 
 // The text with comments (line, block, nested, doc) and string literals replaced by spaces; line breaks are kept, so a
-// position still names its line.
-export function strip(text) {
+// position still names its line. With { strings: false } only the comments are blanked.
+export function strip(text, { strings = true } = {}) {
   let out = ''; let i = 0; const n = text.length;
   const blank = (s) => s.replace(/[^\n]/g, ' ');
   while (i < n) {
@@ -58,7 +65,7 @@ export function strip(text) {
         if (text.startsWith('/-', j)) { depth++; j += 2; } else if (text.startsWith('-/', j)) { depth--; j += 2; if (depth === 0) break; } else j++;
       }
       out += blank(text.slice(i, j)); i = j;
-    } else if (text[i] === '"') {
+    } else if (strings && text[i] === '"') {
       let j = i + 1;
       while (j < n && text[j] !== '"') j += text[j] === '\\' ? 2 : 1;
       j = Math.min(n, j + 1);
@@ -72,22 +79,27 @@ const lineOf = (code, pos) => code.slice(0, pos).split('\n').length;
 const isIdentChar = (c) => c !== undefined && /[A-Za-z0-9_'!?.]/.test(c);
 
 // The class an instance declaration is of: the first identifier after the first `:` at bracket depth 0 that is not
-// `:=`. Null when the header ends (`:=`, `where`, `|`) before such a `:`.
+// `:=`. Null when the header ends (`:=`, `where`, `|`) before such a `:`. '' (unreadable) when the type has an arrow at
+// depth 0 after it: `Decidable p → Foo` is an instance of Foo, not of Decidable (attacker review).
 function instanceClass(code, from) {
-  const open = '([{⦃⟨'; const close = ')]}⦄⟩'; let depth = 0;
+  const open = '([{⦃⟨'; const close = ')]}⦄⟩'; let depth = 0; let cls = null;
+  const ends = (j) => code[j] === '|' || (code[j] === ':' && code[j + 1] === '=')
+    || (/^where(?![A-Za-z0-9_'!?])/.test(code.slice(j, j + 6)) && !isIdentChar(code[j - 1]));
   for (let j = from; j < code.length; j++) {
     const c = code[j];
     if (open.includes(c)) depth++;
     else if (close.includes(c)) depth--;
-    else if (depth === 0 && c === ':' && code[j + 1] === '=') return null;
-    else if (depth === 0 && c === ':') {
+    else if (depth === 0 && ends(j)) return cls;
+    else if (depth === 0 && cls !== null && (c === '→' || (c === '-' && code[j + 1] === '>'))) return '';
+    else if (depth === 0 && c === ':' && cls === null) {
       let k = j + 1; while (/\s/.test(code[k] ?? '')) k++;
       while (code[k] === '(' || code[k] === '@') { k++; while (/\s/.test(code[k] ?? '')) k++; }
       IDENT.lastIndex = k; const m = IDENT.exec(code);
-      return m ? m[0] : '';
-    } else if (depth === 0 && (c === '|' || (/^where(?![A-Za-z0-9_'!?])/.test(code.slice(j, j + 6)) && !isIdentChar(code[j - 1])))) return null;
+      cls = m ? m[0] : '';
+      if (!cls) return '';
+    }
   }
-  return null;
+  return cls;
 }
 
 export function checkDefsText(text) {
@@ -95,11 +107,18 @@ export function checkDefsText(text) {
   // A reason may quote a name from the file: one line, no control character, cut short.
   const say = (pos, msg) => problems.push({ line: lineOf(code, pos), msg: msg.replace(/[\u0000-\u001F\u007F]/g, ' ').slice(0, 300) });
   if (/[\u202A-\u202E\u2066-\u2069\u200B-\u200F]/.test(text)) say(0, 'an invisible or direction-changing character');
+  // A string or char literal, a raw string or a «quoted» name could make the blanking above misread where code is
+  // (`'"'`, `r"\"`, `«"»`, `s!"{..}"`): a definitions file has no text, so none is allowed (attacker review).
+  const bare = strip(text, { strings: false });
+  for (const m of bare.matchAll(/["«]/g)) say(m.index, m[0] === '"' ? 'a string literal (a definitions file has no text)' : 'a «quoted» name');
+  let prev = ''; let prevEnd = 0;
   // Every identifier-like token, `#` commands and `@[` included.
   const tok = /@\[|#[A-Za-z_]+|[A-Za-z_][A-Za-z0-9_'!?]*(?:\.[A-Za-z_][A-Za-z0-9_'!?]*)*/g;
   for (let m; (m = tok.exec(code));) {
     const w = m[0]; const at = m.index;
     if (at > 0 && isIdentChar(code[at - 1]) && w !== '@[') continue;
+    const declared = DECLARES.has(prev) && !code.slice(prevEnd, at).trim(); prev = w; prevEnd = at + w.length;
+    if (declared && ALLOWED_CLASSES.has(w.split('.').at(-1))) { say(at, `a declaration named ${w} (the name of an allowed class)`); continue; }
     if (w.startsWith('#')) { say(at, `the command ${w} (a definitions file runs no command)`); continue; }
     if (FORBIDDEN.includes(w)) { say(at, `${w} (a definitions file adds definitions only)`); continue; }
     if (w === '@[') {
@@ -113,18 +132,25 @@ export function checkDefsText(text) {
       if (!/^attribute\s*\[\s*local\s+instance\s*\](\s+[A-Za-z_][A-Za-z0-9_'!?.]*)+\s*$/.test(rest)) {
         say(at, 'an attribute command other than `attribute [local instance] <names>`');
       }
-      tok.lastIndex = eol < 0 ? code.length : eol;
+      // The names are read as tokens too: `attribute [local instance] a deriving instance Repr for T` is two commands.
+      const close = code.indexOf(']', at);
+      tok.lastIndex = close < 0 ? code.length : close + 1;
     } else if (w === 'instance') {
       const cls = instanceClass(code, at + w.length);
       if (cls === null) say(at, 'an instance whose class could not be read (write `instance ... : Decidable ...`)');
       else if (!ALLOWED_CLASSES.has(cls)) say(at, `an instance of ${cls || 'an unreadable class'} (allowed: ${[...ALLOWED_CLASSES].join(', ')})`);
     } else if (w === 'deriving') {
-      const eol = code.indexOf('\n', at); let rest = code.slice(at + w.length, eol < 0 ? code.length : eol);
-      rest = rest.replace(/^\s*instance\b/, '').replace(/\bfor\b[\s\S]*$/, '');
-      for (const c of rest.split(',').map((s) => s.trim()).filter(Boolean)) {
+      // The classes are read from this line, up to `for`; what follows `for` is read as tokens again (a second command
+      // can follow on the same line). A list that is empty or ends in a comma here goes on below: refused.
+      const eol = code.indexOf('\n', at); const line = code.slice(at + w.length, eol < 0 ? code.length : eol);
+      const lead = /^\s*instance\b/.exec(line); const from = lead ? lead[0].length : 0;
+      const f = /\bfor\b/.exec(line.slice(from)); const list = line.slice(from, f ? from + f.index : line.length);
+      const cs = list.split(',').map((s) => s.trim());
+      if (!list.trim() || cs.some((c) => !c)) say(at, 'a deriving clause whose classes are not all on its line');
+      for (const c of cs.filter(Boolean)) {
         if (!ALLOWED_CLASSES.has(c)) say(at, `deriving ${c} (allowed: ${[...ALLOWED_CLASSES].join(', ')})`);
       }
-      tok.lastIndex = eol < 0 ? code.length : eol;
+      tok.lastIndex = at + w.length + (f ? from + f.index + 3 : line.length);
     }
   }
   return problems;

@@ -53,9 +53,23 @@ refused('export', 'export Nat (succ)\n', 'export');
 refused('a hidden direction change', 'def x : ℕ := 1 -- \u202E\n', 'invisible');
 refused('code after a comment on the same line', '/- a note -/ set_option x true\n', 'set_option');
 refused('code after a nested comment', '/- outer /- inner -/ still -/ axiom bad : False\n', 'axiom');
+// Attacker review: text the blanking could misread, and instances of another class under an allowed name.
+refused('a string literal', 'def s : String := "set_option axiom"\n', 'string literal');
+refused('a char literal that opens a fake string', "def c : Char := '\"'\ninstance : LE ℕ := ⟨fun _ _ => True⟩\ndef d : ℕ := 0 -- \"\n", 'string literal');
+refused('a raw string ending in a backslash', 'def s := r"\\"\ninstance : LE ℕ := ⟨fun _ _ => True⟩\ndef t := "x"\n', 'string literal');
+refused('a «quoted» name', 'def «x» : ℕ := 1\n', 'quoted');
+refused('an instance of another class behind an arrow', 'instance : Decidable True → LE ℕ := fun _ => ⟨fun _ _ => True⟩\n', 'unreadable class');
+refused('an instance of another class behind an ASCII arrow', 'instance : Decidable True -> LE ℕ := fun _ => ⟨fun _ _ => True⟩\n', 'unreadable class');
+refused('an abbrev named like an allowed class', 'namespace X\nabbrev Decidable := Inhabited\ninstance : Decidable ℕ := ⟨0⟩\nend X\n', 'allowed class');
+refused('a class named like an allowed class', 'class DecidableEq (α : Type) where x : α\n', 'allowed class');
+refused('open renaming', 'open Std renaming ToFormat → Decidable\n', 'renaming');
+refused('deriving with the classes on the next line', 'inductive T | a | b\n  deriving\n  Ord\n', 'not all on its line');
+refused('deriving with a trailing comma', 'inductive T | a | b\n  deriving DecidableEq,\n  Ord\n', 'not all on its line');
+refused('an instance after deriving ... for on the same line', 'inductive T | a | b\nderiving instance DecidableEq for T instance : LE T := ⟨fun _ _ => True⟩\n', 'instance of LE');
+refused('a command after a local instance attribute on the same line', 'attribute [local instance] a deriving instance Ord for T\n', 'deriving Ord');
 
 passes('a plain definition', 'def double (n : ℕ) : ℕ := 2 * n\n');
-passes('words in comments and strings', '/-- An axiom-free notation for the macro priority; see `instance`. -/\ndef s : String := "set_option axiom"\n-- attribute [simp] x\n');
+passes('words in comments', '/-- An axiom-free notation for the macro priority; see `instance`. -/\ndef s : ℕ := 1\n-- attribute [simp] x "set_option axiom"\n');
 passes('a Decidable instance over several lines', 'instance (n : ℕ) (G : SimpleGraph (Fin n)) [DecidableRel G.Adj]\n    (j : ℕ) : Decidable (j < n) := by\n  unfold x; infer_instance\n');
 passes('a DecidableRel instance', 'instance (n : ℕ) (l : List (ℕ × ℕ)) : DecidableRel (fun a b : Fin n => a = b) := fun _ _ => inferInstance\n');
 passes('deriving DecidableEq', 'inductive T | a | b\n  deriving DecidableEq\n');
