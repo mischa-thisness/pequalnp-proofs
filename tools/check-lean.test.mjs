@@ -113,6 +113,8 @@ test('a wrong call is a fault (exit 3), never a verdict', { skip: posix }, () =>
   for (const [args, why] of [
     [[], /usage: node tools\/check-lean\.mjs/],
     [[join(SUITE, 'Check.lean'), stmt, 'prove'], /kind must be check, refute or reduce, got "prove"/],
+    // The verifier's audit kind judges no statement: it is never a kind of a verdict.
+    [[join(SUITE, 'Check.lean'), stmt, 'audit'], /kind must be check, refute or reduce, got "audit"/],
     [[join(SUITE, 'Missing.lean'), stmt], /the lemma file .* does not exist/],
     [[join(SUITE, 'Check.lean'), join(work, 'missing.txt')], /the statement file .* does not exist/],
   ]) {
@@ -178,3 +180,55 @@ for (const [m, kind, statement, want] of FIXTURES) {
     }
   });
 }
+
+// ---- The fleet audit (FEAT-14): the verifier's audit kind, through tools/audit-fleet.sh ---------------------------
+
+// [module under CheckerSuite, 'pass' with its axioms, or the REJECTED class]. No statement is read: WrongStatement
+// passes (its theorem is sound, only not of the statement its row records).
+const AUDITS = [
+  ['Check', 'pass', '[]'],
+  ['WithHelper', 'pass', '[]'],
+  ['WrongStatement', 'pass', '[]'],
+  ['Sorry', 'sorry'],
+  ['Axiom', 'axiom'],
+  ['NativeDecide', 'axiom'],
+  ['WrongName', 'no-theorem'],
+  ['Redeclares', 'redeclares'],
+];
+const AUDIT = join(ROOT, 'tools', 'audit-fleet.sh');
+const LAKE_SHIM = join(ROOT, 'tools', 'bin', 'lake');
+const audit = (args) => spawnSync('sh', [AUDIT, 'audit', ...args], {
+  cwd: ROOT, encoding: 'utf8', env: { ...env(), AUDIT_LAKE: LAKE_SHIM }, timeout: 40 * 60_000, maxBuffer: 64 * 1024 * 1024 });
+
+test('the fleet audit: steps 1-3 of the verifier on each module, never ACCEPTED, a REJECTED class for each refusal', { skip: missing ?? false, timeout: 45 * 60_000 }, () => {
+  const mods = AUDITS.map(([m]) => `CheckerSuite.${m}`);
+  const b = spawnSync(LAKE_SHIM, ['build', 'checklemma', ...mods], { cwd: LEAN, encoding: 'utf8', env: env(), timeout: 40 * 60_000, maxBuffer: 64 * 1024 * 1024 });
+  assert.equal(b.status, 0, `${b.stdout.slice(-4000)}\n${b.stderr.slice(-4000)}`);
+  const json = join(work, 'audit.json');
+  const r = audit(['-o', json, ...mods]);
+  const why = `exit ${r.status}\n--- stdout\n${r.stdout.slice(-4000)}\n--- stderr\n${r.stderr.slice(-4000)}`;
+  assert.equal(r.status, 1, why);   // a module was REJECTED, none was a fault
+  assert.doesNotMatch(r.stdout, /ACCEPTED/, why);
+  const out = lines(r).filter((l) => l.startsWith('AUDIT '));
+  assert.equal(out.length, AUDITS.length, why);
+  const rows = JSON.parse(readFileSync(json, 'utf8'));
+  assert.match(rows.checker_version, /^check-lean \d+$/);
+  AUDITS.forEach(([m, want, axioms], i) => {
+    const mod = `CheckerSuite.${m}`;
+    const row = rows.modules[i];
+    assert.equal(row.module, mod);
+    if (want === 'pass') {
+      assert.equal(out[i], `AUDIT pass ${mod} axioms ${axioms}`, why);
+      assert.equal(row.result, 'pass'); assert.deepEqual(row.axioms, []);
+    } else {
+      assert.ok(out[i].startsWith(`AUDIT rejected ${mod} ${want} `), `${mod}: ${out[i]}`);
+      assert.equal(row.result, 'rejected'); assert.equal(row.class, want);
+    }
+  });
+});
+
+test('the fleet audit: a module that was never built is a fault (exit 3), never a pass', { skip: missing ?? false, timeout: 10 * 60_000 }, () => {
+  const r = audit(['CheckerSuite.DoesNotCompile']);
+  assert.equal(r.status, 3, r.stdout + r.stderr);
+  assert.match(r.stdout, /^AUDIT fault CheckerSuite\.DoesNotCompile exit 3 /m);
+});

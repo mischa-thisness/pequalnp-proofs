@@ -2,7 +2,7 @@
 The verifier half of the checker. Run by tools/check-lean.mjs, after the lemma file has been
 built, as:
 
-  lake exe checklemma <module> <statement file> <check|refute|reduce>
+  lake exe checklemma <module> <statement file> <check|refute|reduce|audit>
 
 It never trusts what the lemma file printed or how it was elaborated. It reads the compiled
 result and decides four things:
@@ -43,8 +43,15 @@ any of `S`'s own hypotheses (SEC-4).
 On acceptance it also prints `MODULES` (every project module the theorem rests on) and `DEFS`
 (the modules of the definitions root), which the wrapper turns into hashes for the artifact.
 
-Exit 0: accepted. Exit 1: rejected, with one REJECTED line naming the class. Exit 3: the
-verifier itself could not run.
+The kind `audit` (FEAT-14) is for the project's own fleet modules, which have no recorded
+statement: it decides 1-3 only (KERNEL, THEOREM, AXIOMS), never reads the statement file (it is
+named only to keep one calling form), and on success prints `MODULES`, `DEFS` and last
+`AUDIT <module> axioms [...]; ...`, never `ACCEPTED`: an audit says what the theorem rests on, not
+that it proves anything recorded. tools/check-lean.mjs never passes it (it takes check, refute and
+reduce only); tools/audit-fleet.sh calls it directly.
+
+Exit 0: accepted (for `audit`: the walk passed). Exit 1: rejected, with one REJECTED line naming
+the class. Exit 3: the verifier itself could not run.
 -/
 import Lean
 open Lean
@@ -546,10 +553,11 @@ def defsKernel (imports : Array Import) (consts : Array ConstantInfo) : IO (Opti
 
 unsafe def run (modStr stmtPath kind : String) : IO UInt32 := do
   let mod := modStr.toName
-  unless kind == "check" || kind == "refute" || kind == "reduce" do
-    IO.eprintln s!"kind must be check, refute or reduce, got {kind}"; return 3
+  unless kind == "check" || kind == "refute" || kind == "reduce" || kind == "audit" do
+    IO.eprintln s!"kind must be check, refute, reduce or audit, got {kind}"; return 3
   initSearchPath (← findSysroot)
-  let stmt ← IO.FS.readFile stmtPath
+  -- An audit judges no statement: the file is never read.
+  let stmt ← if kind == "audit" then pure "" else IO.FS.readFile stmtPath
 
   -- The statement environment: the whole pinned library and the definitions root, and nothing
   -- else of this project. The kernel environment the proof is checked in is built ON it, so a
@@ -663,6 +671,14 @@ unsafe def run (modStr stmtPath kind : String) : IO UInt32 := do
   unless extra.isEmpty do
     return ← reject "axiom" s!"{mod} rests on axioms outside the allowlist: {extra.toList}"
 
+  -- AUDIT (FEAT-14): 1-3 are all an audit decides. Its last line is never ACCEPTED.
+  if kind == "audit" then
+    let axs := w.axioms.qsort (fun a b => a.toString < b.toString)
+    IO.println s!"MODULES {" ".intercalate (projectModules.filter (!isDefs ·) |>.toList.map toString)}"
+    IO.println s!"DEFS {" ".intercalate (defsModules.toList.map toString)}"
+    IO.println s!"AUDIT {mod} axioms {axs.toList}; kernel re-checked {consts.size + defsConsts.size} constants of {(defsModules ++ projectModules.filter (!isDefs ·)).toList}"
+    return 0
+
   -- 4. STATEMENT: elaborated against the pinned library and the definitions root, and nothing
   -- else of this project.
   match Parser.runParserCategory stmtEnv `term stmt "<recorded statement>" with
@@ -728,7 +744,7 @@ unsafe def main (args : List String) : IO UInt32 := do
     catch e => IO.eprintln s!"checker fault: {e}"; return 3
   | [flag, path] =>
     if flag != PEqualNPChecker.defsKernelFlag then
-      IO.eprintln "usage: CheckLemma <module> <statement file> <check|refute|reduce>"; return 3
+      IO.eprintln "usage: CheckLemma <module> <statement file> <check|refute|reduce|audit>"; return 3
     try PEqualNPChecker.defsKernelChild path
     catch e => IO.eprintln s!"checker fault: {e}"; return 3
-  | _ => IO.eprintln "usage: CheckLemma <module> <statement file> <check|refute|reduce>"; return 3
+  | _ => IO.eprintln "usage: CheckLemma <module> <statement file> <check|refute|reduce|audit>"; return 3

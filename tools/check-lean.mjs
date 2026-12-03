@@ -57,7 +57,7 @@ import { counterRose, diedOfMemory, oomKills } from './check-lean-memory.mjs';
 // THE VERSION, printed first on stdout (`CHECKER check-lean <n>`) and recorded with every verdict (authoritative.yml).
 // Any change to this file or to lean/CheckLemma.lean bumps it and appends one line to tools/checker-versions.txt
 // (tools/checker-version.test.mjs fails until both are done).
-export const CHECKER_VERSION = 'check-lean 10';   // prints its version; the check run records version, base, toolchain and Mathlib
+export const CHECKER_VERSION = 'check-lean 11';   // prints its version; the check run records version, base, toolchain and Mathlib
 const DEFS_ROOT = 'PEqualNP.Defs';
 const CHECKER_LEAN_DIR = join(dirname(dirname(fileURLToPath(import.meta.url))), 'lean');
 const LEAN_DIR = process.env.PEQUALNP_REPO_ROOT ? join(process.env.PEQUALNP_REPO_ROOT, 'lean') : CHECKER_LEAN_DIR;
@@ -93,6 +93,7 @@ if (process.platform === 'win32') fault('the checker runs on Linux or macOS; on 
 
 const [file, statement, kind = 'check'] = process.argv.slice(2);
 if (!file || !statement) fault('usage: node tools/check-lean.mjs <lean file> <statement file> [check|refute|reduce]');
+// The verifier's fourth kind, audit (tools/audit-fleet.sh), judges no statement and is never one of a verdict's.
 if (kind !== 'check' && kind !== 'refute' && kind !== 'reduce') fault(`kind must be check, refute or reduce, got "${kind}"`);
 if (!existsSync(file)) fault(`the lemma file ${file} does not exist`);
 if (!existsSync(statement)) fault(`the statement file ${statement} does not exist`);

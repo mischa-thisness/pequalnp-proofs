@@ -8,7 +8,7 @@ import atexit, hashlib, json, os, shutil, subprocess, sys, tempfile, unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__)); BASE = os.path.dirname(HERE)
 RD = os.path.join(HERE, 'read-decision.py'); RS = os.path.join(HERE, 'read-receipt.sh')
-TESTED = '830f8eee047c87488f0d4f63d4eaad82456f9dff'; OTHER = '0' * 40
+TESTED = 'a49e2dffba14bcc8737801bd4b718dfb307753f3'; OTHER = '0' * 40
 HEAD = 'import Mathlib\nimport PEqualNP.Defs\n\nnamespace PEqualNP.Outside\n\n'
 TAIL = '\ntheorem L_x_1 : True := trivial\n\nend PEqualNP.Outside\n'
 VOCAB = json.loads(subprocess.run([sys.executable, '-I', RD, '--vocab'], capture_output=True, text=True).stdout)

@@ -148,6 +148,20 @@ A change to `lean/CheckLemma.lean` or `tools/check-lean.mjs` that changes what i
 comes with a fixture for it (a module under `lean/CheckerSuite/`, a row in the table, and an import in
 `lean/CheckerSuite.lean` when it compiles).
 
+### The fleet audit
+
+The fleet's own modules (every program folder under `lean/PEqualNP/` but `Defs/` and `Outside/`) have no recorded
+statement, so no check run judges them. `tools/audit-fleet.sh` runs the verifier's `audit` kind on them: the kernel
+replay, the theorem named after its module, and the axiom walk, with no statement. It prints one line a module,
+`AUDIT pass <module> axioms [...]`, or `AUDIT rejected <module> <class> ...` for a `sorry`, an axiom outside propext,
+Classical.choice and Quot.sound, a declaration the kernel refuses or a missing theorem. From `lean/`, for a few modules:
+
+    lake build checklemma PEqualNP.Library.L018 PEqualNP.Gct.L001
+    ../tools/audit-fleet.sh audit -o audit.json PEqualNP.Library.L018 PEqualNP.Gct.L001
+
+With no module named it audits every statement module (`tools/audit-fleet.sh statements` lists them), which must be
+built first.
+
 ### Changing the definitions root (maintainers)
 
 The definitions root (`lean/PEqualNP/Defs.lean` and `lean/PEqualNP/Defs/`) fixes what every posted statement and every

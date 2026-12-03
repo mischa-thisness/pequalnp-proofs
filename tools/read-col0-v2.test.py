@@ -16,7 +16,7 @@ PROOF = runpy.run_path(str(TOOLS / 'read-col0-v2-fixtures.py'))['proof']
 WORKER = TOOLS / 'read-col0-v2.py'
 PUBLISHER = TOOLS / 'read-col0-v2-replay.py'
 HIDDEN = b'[2,[-1,-1,-1,-1,-1,-1],-1]\n'
-JUDGE = '830f8eee047c87488f0d4f63d4eaad82456f9dff'
+JUDGE = 'a49e2dffba14bcc8737801bd4b718dfb307753f3'
 
 
 def on_proof(reader, raw):
