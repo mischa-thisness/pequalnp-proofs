@@ -12,7 +12,7 @@ here="$(cd "$(dirname "$0")" && pwd)"; t="$(mktemp -d)"; srv=; trap 'kill $srv 2
 # A machine without that locale cannot run this test: it says SKIPPED and exits 77 (not 1: nothing failed), which
 # tools/test-all.sh counts as a skip. glibc lists the locale as en_US.iso88591, macOS as en_US.ISO8859-1.
 locale -a 2>/dev/null | tr 'A-Z' 'a-z' | tr -d '-' | grep -x 'en_us.iso88591' >/dev/null || { echo "SKIPPED: no en_US.ISO8859-1 locale here to stand for a legacy code page (Debian/Ubuntu: sudo locale-gen en_US en_US.UTF-8)"; exit 77; }
-mkdir -p "$t/bin" "$t/www"; printf '#!/bin/sh\necho tester\n' > "$t/bin/gh"; printf '#!/bin/sh\ntrue\n' > "$t/bin/lake"
+mkdir -p "$t/bin" "$t/www"; printf '#!/bin/sh\ncase "$*" in *contents/STOP*) echo "gh: Not Found (HTTP 404)" >&2; exit 1;; esac\necho tester\n' > "$t/bin/gh"; printf '#!/bin/sh\ntrue\n' > "$t/bin/lake"
 # The server binds port 0, so the system picks a free port, and writes the port it got: no guessed port, no clash.
 (cd "$t/www" && exec python3 -c 'import os, pathlib, sys, http.server as h; s = h.ThreadingHTTPServer(("127.0.0.1", 0), h.SimpleHTTPRequestHandler); p = sys.argv[1]; pathlib.Path(p + ".tmp").write_text(str(s.server_address[1])); os.replace(p + ".tmp", p); s.serve_forever()' "$t/port" >/dev/null 2>&1) & srv=$!
 for _ in $(seq 100); do [ -s "$t/port" ] && break; sleep 0.1; done
@@ -24,7 +24,7 @@ real="$(command -v git)"
 cat > "$t/bin/git" <<STUB
 #!/bin/bash
 if [ "\$1" = push ]; then echo "\$*" >> "\$PUSHED"; exit 0; fi
-if [ "\$1" = fetch ]; then exec "$real" fetch -q "$t/up" main; fi
+if [ "\$1" = fetch ]; then exec "$real" fetch -q --no-prune "$t/up" "\${@:5}"; fi
 exec "$real" "\$@"
 STUB
 chmod +x "$t/bin/gh" "$t/bin/lake" "$t/bin/git"

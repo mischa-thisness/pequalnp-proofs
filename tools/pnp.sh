@@ -102,16 +102,33 @@ sys.exit(3)'
 # THE STOP NOTICE: a file STOP at the root of the project's main on GitHub (never the desk: a domain can be taken, the
 # code host's main cannot) stops every step that takes or holds work, with exit 120. Only its first line is printed,
 # cleaned to plain characters and capped. If GitHub cannot be read within 15 s, the script goes on as before.
+# Only that one file is read, through GitHub's contents API with gh (a 404 means no notice). A fetch of main would pull
+# every commit since the clone was made, on every next and beat, and on a clone that is behind it never ended in 15 s.
 stop_check() {
-  git fetch -q "https://github.com/$UPSTREAM.git" main 2>/dev/null & f=$!
+  local d f w r=0; d="$(mktemp -d)" || { echo "note: the stop notice on GitHub could not be read; going on" >&2; return 0; }
+  gh api "repos/$UPSTREAM/contents/STOP?ref=main" >"$d/out" 2>"$d/err" </dev/null & f=$!
   ( sleep 15; kill $f ) >/dev/null 2>&1 & w=$!; disown $w
   if wait $f; then kill $w 2>/dev/null || true
-  else kill $w 2>/dev/null || true; echo "note: the stop notice on GitHub could not be read; going on" >&2; return 0; fi
-  git cat-file -e FETCH_HEAD:STOP 2>/dev/null || return 0
-  { git cat-file blob FETCH_HEAD:STOP 2>/dev/null || true; } | python3 -I -c 'import re,sys
-l=re.sub(r"\x1b(\[[0-9;?]*[ -/]*[@-~]|.)?", "", sys.stdin.buffer.readline(4096).decode("latin-1"))
-print("STOPPED by a notice on the proofs repository: " + re.sub(r"[^A-Za-z0-9 .,:;()\x27-]", "", l)[:200], file=sys.stderr)' || true
-  exit 120
+  else kill $w 2>/dev/null || true
+    grep -q '(HTTP 404)' "$d/err" 2>/dev/null && { rm -rf "$d"; return 0; }
+    rm -rf "$d"; echo "note: the stop notice on GitHub could not be read; going on" >&2; return 0; fi
+  # the reply is the file as JSON, its bytes in base64; anything else (not JSON, not a file entry) was not read
+  python3 -I -c 'import base64,json,re,sys
+try:
+    d = json.load(open(sys.argv[1], encoding="utf-8"))
+except Exception:
+    sys.exit(2)
+if isinstance(d, list): raw = b""   # a folder named STOP is a notice with no text
+elif isinstance(d, dict) and d.get("type") in ("file", "dir", "symlink", "submodule"):
+    try: raw = base64.b64decode(str(d.get("content") or "")) if d.get("type") == "file" else b""
+    except Exception: raw = b""
+else: sys.exit(2)
+l=re.sub(r"\x1b(\[[0-9;?]*[ -/]*[@-~]|.)?", "", raw[:4096].split(b"\n", 1)[0].decode("latin-1"))
+print("STOPPED by a notice on the proofs repository: " + re.sub(r"[^A-Za-z0-9 .,:;()\x27-]", "", l)[:200], file=sys.stderr)
+sys.exit(3)' "$d/out" || r=$?
+  rm -rf "$d"
+  [ "$r" = 3 ] && exit 120
+  echo "note: the stop notice on GitHub could not be read; going on" >&2; return 0
 }
 have() { [ -f "$STATE/$1.json" ] || { echo "no such unit here: $1 (run: tools/pnp.sh next)" >&2; exit 1; }; }
 # A value step has its file only once k is chosen (tools/pnp.sh value).
@@ -848,11 +865,13 @@ submit)
   git cat-file blob "HEAD:$file" | is_checked "$id" "$file" || { echo "not submitted: the committed $file is not the file that was checked (git or a hook changed it)" >&2; exit 1; }
   # ONE NEW FILE, NOTHING ELSE: never change a file that is already on main (a recorded proof is final). The pull
   # request's diff against the project's main must add exactly this file and touch nothing else.
-  git fetch -q "https://github.com/$UPSTREAM.git" main
-  base="$(git merge-base FETCH_HEAD HEAD)"
+  # Into a ref of its own (not FETCH_HEAD, which is no ref), so the next fetch starts from here and is incremental.
+  # --no-prune: with fetch.prune set in the contributor's git config, a second fetch would delete that ref again.
+  git fetch -q --no-prune "https://github.com/$UPSTREAM.git" +main:refs/pnp/upstream
+  base="$(git merge-base refs/pnp/upstream HEAD)"
   changed="$(git diff --name-status "$base" HEAD)"
   # This step's own file already on main: someone proved it first, and the agent did nothing wrong.
-  if git cat-file -e "FETCH_HEAD:$file" 2>/dev/null; then
+  if git cat-file -e "refs/pnp/upstream:$file" 2>/dev/null; then
     echo "This unit was just proved by someone else, and a recorded proof is final, so this one cannot be sent. You did nothing wrong. Ask the desk for another unit: tools/pnp.sh next" >&2; exit 1
   fi
   # A REDUCTION'S NUMBER (2026-11-26): nobody hands out k in R_<gap>_<k>.lean. Before the push, the smallest k free on
@@ -861,7 +880,7 @@ submit)
   # and goes on: the door still decides.
   if [[ "$file" =~ ^lean/PEqualNP/Outside/(R_[a-z0-9_]+)_([1-9][0-9]{0,2})\.lean$ ]]; then
     stem="${BASH_REMATCH[1]}"; k="${BASH_REMATCH[2]}"
-    onmain="$(git ls-tree --name-only FETCH_HEAD lean/PEqualNP/Outside/ 2>/dev/null || true)"
+    onmain="$(git ls-tree --name-only refs/pnp/upstream lean/PEqualNP/Outside/ 2>/dev/null || true)"
     # your own open pull request for this step (same branch, your account) is not counted against you
     who="$(gh api user -q .login 2>/dev/null || true)"
     if openf="$(gh pr list --repo "$UPSTREAM" --state open --limit 1000 --json number,files,headRefName,author \

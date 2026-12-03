@@ -10,7 +10,7 @@ set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"; guard="$here/../.github/scripts/outside-guard.mjs"; t="$(mktemp -d)"; trap 'rm -rf "$t"' EXIT
 export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t GIT_ALLOW_PROTOCOL=file
 export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="url.$t/no-host.git.insteadOf" GIT_CONFIG_VALUE_0="https://github.com/open-goat/pequalnp-proofs.git"
-mkdir -p "$t/bin"; printf '#!/bin/sh\necho tester\n' > "$t/bin/gh"; printf '#!/bin/sh\necho "$2" >> "$LAKED"\n' > "$t/bin/lake"; chmod +x "$t/bin/gh" "$t/bin/lake"; export LAKED="$t/laked"
+mkdir -p "$t/bin"; printf '#!/bin/sh\ncase "$*" in *contents/STOP*) echo "gh: Not Found (HTTP 404)" >&2; exit 1;; esac\necho tester\n' > "$t/bin/gh"; printf '#!/bin/sh\necho "$2" >> "$LAKED"\n' > "$t/bin/lake"; chmod +x "$t/bin/gh" "$t/bin/lake"; export LAKED="$t/laked"
 R="$t/repo"; mkdir -p "$R/tools" "$R/lean/PEqualNP/Outside" "$R/.pnp"; git -C "$R" init -q; cp "$here/pnp.sh" "$R/tools/"; printf '.pnp/\ntools/\n' >> "$R/.git/info/exclude"
 F=lean/PEqualNP/Outside/L_x_1.lean; M=PEqualNP.Outside.L_x_1
 state() { python3 -c 'import json,sys; print(json.dumps({"gap":{"id":"L-x-1","file":sys.argv[1],"module":sys.argv[2],"imports":["PEqualNP.Defs"]},"lease":{"id":"abc"}}))' "$1" "$2" > "$R/.pnp/L-x-1.json"; }

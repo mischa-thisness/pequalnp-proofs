@@ -8,7 +8,7 @@
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"; guard="$here/../.github/scripts/outside-guard.mjs"; t="$(mktemp -d)"; trap 'kill $srv 2>/dev/null || true; wait $srv 2>/dev/null || true; rm -rf "$t"' EXIT
 mkdir -p "$t/repo" "$t/bin" "$t/www"; git -C "$t/repo" init -q; mkdir -p "$t/repo/tools"; cp "$here/pnp.sh" "$t/repo/tools/"
-printf '#!/bin/sh\necho tester\n' > "$t/bin/gh"; chmod +x "$t/bin/gh"
+printf '#!/bin/sh\ncase "$*" in *contents/STOP*) echo "gh: Not Found (HTTP 404)" >&2; exit 1;; esac\necho tester\n' > "$t/bin/gh"; chmod +x "$t/bin/gh"
 # The server binds port 0, so the system picks a free port, and writes the port it got: no guessed port, no clash.
 (cd "$t/www" && exec python3 -c 'import os, pathlib, sys, http.server as h; s = h.ThreadingHTTPServer(("127.0.0.1", 0), h.SimpleHTTPRequestHandler); p = sys.argv[1]; pathlib.Path(p + ".tmp").write_text(str(s.server_address[1])); os.replace(p + ".tmp", p); s.serve_forever()' "$t/port" >/dev/null 2>"$t/access") & srv=$!
 for _ in $(seq 100); do [ -s "$t/port" ] && break; sleep 0.1; done
@@ -21,7 +21,7 @@ git -C "$t/up" add -A; git -C "$t/up" -c user.name=t -c user.email=t@t commit -q
 cat > "$t/bin/git" <<STUB
 #!/bin/bash
 if [ "\$1" = push ]; then echo "\$*" >> "$t/pushed"; exit 0; fi
-if [ "\$1" = fetch ]; then [ "\$*" = "fetch -q https://github.com/open-goat/pequalnp-proofs.git main" ] || { echo "stub: unexpected \$*" >&2; exit 9; }; exec "$(command -v git)" fetch -q "$t/up" main; fi
+if [ "\$1" = fetch ]; then [ "\$*" = "fetch -q --no-prune https://github.com/open-goat/pequalnp-proofs.git +main:refs/pnp/upstream" ] || { echo "stub: unexpected \$*" >&2; exit 9; }; exec "$(command -v git)" fetch -q --no-prune "$t/up" +main:refs/pnp/upstream; fi
 exec "$(command -v git)" "\$@"
 STUB
 # lake: copies what it was given to build; LAKE=fail refuses, LAKE=edit changes the file under the build

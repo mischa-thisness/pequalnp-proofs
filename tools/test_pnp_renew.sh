@@ -42,8 +42,8 @@ for _ in $(seq 100); do [ -s "$t/port" ] && break; sleep 0.1; done
 export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t GIT_ALLOW_PROTOCOL=file
 mkdir -p "$t/up/lean/PEqualNP/Outside"; git -C "$t/up" init -q -b main; echo x > "$t/up/lean/PEqualNP/Outside/L_x_9.lean"; git -C "$t/up" add -A; git -C "$t/up" commit -qm base
 real="$(command -v git)"
-printf '#!/bin/bash\nif [ "$1" = push ]; then exit 0; fi\nif [ "$1" = fetch ]; then exec "%s" fetch -q "%s" main; fi\nexec "%s" "$@"\n' "$real" "$t/up" "$real" > "$t/bin/git"
-printf '#!/bin/sh\n[ "$1" = pr ] && echo "pr create" >> "$LOG"\necho tester\n' > "$t/bin/gh"; printf '#!/bin/sh\ntrue\n' > "$t/bin/lake"; chmod +x "$t/bin/git" "$t/bin/gh" "$t/bin/lake"
+printf '#!/bin/bash\nif [ "$1" = push ]; then exit 0; fi\nif [ "$1" = fetch ]; then exec "%s" fetch -q --no-prune "%s" "${@:5}"; fi\nexec "%s" "$@"\n' "$real" "$t/up" "$real" > "$t/bin/git"
+printf '#!/bin/sh\ncase "$*" in *contents/STOP*) echo "gh: Not Found (HTTP 404)" >&2; exit 1;; esac\n[ "$1" = pr ] && echo "pr create" >> "$LOG"\necho tester\n' > "$t/bin/gh"; printf '#!/bin/sh\ntrue\n' > "$t/bin/lake"; chmod +x "$t/bin/git" "$t/bin/gh" "$t/bin/lake"
 R="$t/repo"; git clone -q "$t/up" "$R"; mkdir -p "$R/tools"; cp "$here/pnp.sh" "$R/tools/"; printf '.pnp/\ntools/\n' >> "$R/.git/info/exclude"
 pnp() { set +e; (cd "$R" && PATH="$t/bin:$PATH" PNP_DESK="http://127.0.0.1:$port" /bin/bash tools/pnp.sh "$@") >"$t/out" 2>"$t/err"; rc=$?; set -e; }
 pnp next; printf 'import Mathlib\n\ntheorem PEqualNP.Outside.L_x_1 : (1 = 1) := rfl\n' > "$R/lean/PEqualNP/Outside/L_x_1.lean"; pnp check L-x-1; [ "$rc" = 0 ] || { cat "$t/err"; exit 1; }
@@ -59,6 +59,8 @@ case_() { local m="$1" want="$2" beats="$3" pr="$4"; shift 4; echo "$m" > "$MODE
   ! grep -qi 'traceback' "$t/err" || { echo "FAIL $m: a traceback"; exit 1; }; echo "ok $m"; }
 case_ 200 0 1 yes
 ! grep -q 'renew the lease\|could not be confirmed' "$t/err" || { echo "FAIL 200: not silent"; cat "$t/err"; exit 1; }
+# submit fetched the project's main into a ref of its own (not only FETCH_HEAD), so the next fetch is incremental
+[ "$(git -C "$R" rev-parse -q --verify refs/pnp/upstream)" = "$(git -C "$t/up" rev-parse main)" ] || { echo "FAIL 200: refs/pnp/upstream is not main"; exit 1; }
 case_ 410 3 1 no 'STOP: not submitted. proved by another agent'
 case_ 409 0 1 yes 'the desk did not renew the lease (409): the lease is held by another agent; sending the finished, checked proof anyway'
 case_ expired 0 1 yes 'the desk did not renew the lease (410): the lease expired; sending the finished, checked proof anyway'
