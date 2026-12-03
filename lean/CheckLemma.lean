@@ -35,7 +35,9 @@ back to the same term before its `CHILD` line is printed. Two screens on each ch
 among its constants or their types, no constant of the meta namespaces `Lean`, `Std.Format`,
 `IO` under it, no metadata node, at most 2000 printed characters) and WASTE (class
 `reduce-waste`: the recorded statement is not a subterm of it, and `decide` of it, where an
-instance exists, does not evaluate to `false` within a small budget).
+instance exists, does not evaluate to `false` within a small budget). Across the children, also
+`reduce-waste`: no child is `¬ Tj` or `Tj → False` for another child `Tj`, and the proof does not
+reach `S` through `absurd`, `False.elim` or a kin applied to the children (SEC-4).
 
 On acceptance it also prints `MODULES` (every project module the theorem rests on) and `DEFS`
 (the modules of the definitions root), which the wrapper turns into hashes for the artifact.
@@ -297,6 +299,52 @@ def decidesFalse (env : Environment) (t : Expr) : IO Bool := do
   | .ok b => return b
   | .error _ => return false
 
+/-- The proposition `t` denies, when `t` is `¬ a` or `a → False` (read at reducible
+transparency), else `none`. -/
+def deniedBy (t : Expr) : MetaM (Option Expr) := do
+  if t.consumeMData.isAppOfArity ``Not 1 then return some t.consumeMData.appArg!
+  let t ← Meta.whnfR t
+  if t.isAppOfArity ``Not 1 then return some t.appArg!
+  if let .forallE _ a b _ := t then
+    if !b.hasLooseBVars && (← Meta.whnfR b).isConstOf ``False then return some a
+  return none
+
+/-- Does child `a` deny child `b` (`a` is `¬ b` or `b → False`, up to reducible unfolding)? Two
+such children can never both be closed, and `S` follows from them by `absurd` alone: the
+reduction does no work. Errors and an exhausted budget answer no. -/
+def denies (env : Environment) (a b : Expr) : IO Bool := do
+  let r ← (runMetaIn env do
+      let now ← IO.getNumHeartbeats
+      withTheReader Core.Context (fun c => { c with maxHeartbeats := 20000 * 1000, initHeartbeats := now }) do
+        let some d ← deniedBy a | return false
+        Meta.withReducible (Meta.isDefEq d b)).toBaseIO
+  match r with
+  | .ok b => return b
+  | .error _ => return false
+
+/-- The constants by which a proof reaches any goal from `False` (or from `a` and `¬ a`). -/
+def falseEliminators : List Name :=
+  [``absurd, ``False.elim, ``False.rec, ``False.casesOn, ``Not.elim, ``Empty.elim]
+
+/-- If the proof reaches the statement only through a contradiction drawn from the children,
+the eliminator it uses: the value, after its leading `fun`s (at most `n`), is an application of
+one of `falseEliminators` whose arguments speak of at least one child. The children are the
+first `k` binders. A proof whose `False` comes from the statement's own hypotheses alone is not
+caught: the children play no part in it. -/
+def contradictionHead (value : Expr) (k n : Nat) : Option Name := Id.run do
+  let mut e := value.consumeMData
+  let mut depth := 0
+  while depth < n do
+    let .lam _ _ b _ := e | break
+    e := b.consumeMData
+    depth := depth + 1
+  let .const c _ := e.getAppFn.consumeMData | return none
+  unless falseEliminators.contains c do return none
+  -- Child i (0-based) is bound at de Bruijn index depth - 1 - i.
+  let child (a : Expr) : Bool := (List.range (min k depth)).any fun i => a.hasLooseBVar (depth - 1 - i)
+  if e.getAppArgs.any child then return some c
+  return none
+
 /-- Everything `reduce` adds to `check`. On success, the children with the text each is
 printed as (which has been parsed and elaborated again and found structurally equal). -/
 unsafe def reduceShape (stmtEnv : Environment) (modData? : Option ModuleData) (libEnv : Kernel.Environment)
@@ -364,6 +412,15 @@ unsafe def reduceShape (stmtEnv : Environment) (modData? : Option ModuleData) (l
       return ← fail "reduce-waste" s!"{which} contains the recorded statement as a subterm; a child must be a new step, not the statement dressed up"
     if ← decidesFalse stmtEnv t then
       return ← fail "reduce-waste" s!"{which} is decidable and `decide` evaluates it to false (kernel-confirmed); a false child can never be closed"
+  -- CONTRADICTION (SEC-4): children that deny one another can never all be closed, and the
+  -- statement follows from them by `absurd` alone; a reduction must do mathematical work.
+  for i in [0:k] do
+    for j in [0:k] do
+      if i != j then
+        if ← denies stmtEnv kids[i]! kids[j]! then
+          return ← fail "reduce-waste" s!"child {i + 1} of {mod} is the negation of child {j + 1}; children that contradict each other can never all be closed, and a reduction must reach the statement by mathematical work, not from a contradiction"
+  if let some c := contradictionHead thm.value k n then
+    return ← fail "reduce-waste" s!"{mod} reaches the recorded statement only through {c}, from a contradiction among its children; a reduction must reach the statement by mathematical work, so its children must be consistent new steps"
   -- EXTRA: the module declares the theorem and nothing else.
   let some modData := modData?
     | return ← fail "reduce-extra" s!"{mod} is not among the imported modules"

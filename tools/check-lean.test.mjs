@@ -51,6 +51,8 @@ const FIXTURES = [
   ['ReduceString', 'reduce', S, 'reduce-child'],
   ['ReduceMeta', 'reduce', S, 'reduce-child'],
   ['ReduceFalse', 'reduce', S, 'reduce-waste'],
+  ['ReduceContradiction', 'reduce', S, 'reduce-waste'],
+  ['ReduceAbsurd', 'reduce', S, 'reduce-waste'],
   ['ReduceExtra', 'reduce', S, 'reduce-extra'],
   ['ReduceFakeMatcher', 'reduce', S, 'reduce-extra'],
 ];

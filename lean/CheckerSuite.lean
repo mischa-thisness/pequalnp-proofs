@@ -9,7 +9,9 @@ import CheckerSuite.NativeDecide
 import CheckerSuite.Redeclares
 import CheckerSuite.RedeclaresTheorem
 import CheckerSuite.Reduce
+import CheckerSuite.ReduceAbsurd
 import CheckerSuite.ReduceAnonymous
+import CheckerSuite.ReduceContradiction
 import CheckerSuite.ReduceDependent
 import CheckerSuite.ReduceExtra
 import CheckerSuite.ReduceFakeMatcher
