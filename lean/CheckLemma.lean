@@ -44,13 +44,13 @@ On acceptance it also prints `MODULES` (every project module the theorem rests o
 (the modules of the definitions root), which the wrapper turns into hashes for the artifact.
 
 The kind `audit` (FEAT-14) is for the project's own fleet modules, which have no recorded
-statement: it decides 1-3 only (KERNEL, THEOREM, AXIOMS), never reads the statement file (it is
-named only to keep one calling form), and on success prints `MODULES`, `DEFS` and last
-`AUDIT <module> axioms [...]; ...`, never `ACCEPTED`: an audit says what the theorem rests on, not
-that it proves anything recorded. tools/check-lean.mjs never passes it (it takes check, refute and
-reduce only); tools/audit-fleet.sh calls it directly.
+statement: it decides 1-3 only (KERNEL, THEOREM, AXIOMS) for the module named and then for every
+module the file lists (one a line: for `audit` the file is a list, never a statement), on one
+statement environment, and prints one line a module (`audit` below), never `ACCEPTED`: an audit
+says what a theorem rests on, not that it proves anything recorded. tools/check-lean.mjs never
+passes it (it takes check, refute and reduce only); tools/audit-fleet.sh calls it directly.
 
-Exit 0: accepted (for `audit`: the walk passed). Exit 1: rejected, with one REJECTED line naming
+Exit 0: accepted (for `audit`: every module passed). Exit 1: rejected, with one REJECTED line naming
 the class. Exit 3: the verifier itself could not run.
 -/
 import Lean
@@ -505,12 +505,12 @@ def readProjectModule (m : Name) : IO ModuleData := do
 /-- The project modules under `m` that `skip` leaves out, each read once, in import order (a
 module after every module it imports, the order `importModules` gives). The pinned library never
 imports a project module, so the walk follows project imports only. -/
-partial def readProjectClosure (skip : Name → Bool) (m : Name) :
+partial def readProjectClosure (read : Name → IO ModuleData) (skip : Name → Bool) (m : Name) :
     StateT (NameSet × Array (Name × ModuleData)) IO Unit := do
   if skip m || !isProject m || (← get).1.contains m then return
   modify fun (seen, out) => (seen.insert m, out)
-  let d ← readProjectModule m
-  for imp in d.imports do readProjectClosure skip imp.module
+  let d ← read m
+  for imp in d.imports do readProjectClosure read skip imp.module
   modify fun (seen, out) => (seen, out.push (m, d))
 
 /-- The argument that starts this program as the child of `defsKernel`. -/
@@ -551,12 +551,148 @@ def defsKernel (imports : Array Import) (consts : Array ConstantInfo) : IO (Opti
     | 1 => return some out.stdout
     | c => throw <| IO.userError s!"the kernel check of the definitions root stopped with exit {c}: {out.stderr}"
 
+/-- What steps 1-3 leave for step 4 and for the printed result. -/
+structure Rested where
+  thm : TheoremVal
+  kenv : Kernel.Environment
+  checked : Name → Option ConstantInfo
+  axioms : Array Name
+  consts : Std.HashMap Name ConstantInfo
+  projectModules : Array Name
+  defsModules : Array Name
+  modData? : Option ModuleData
+
+/-- Steps 1-3 for `mod`: KERNEL for the project modules under it (the definitions root has passed
+its own, `defsKernel`), THEOREM and AXIOMS, on the statement environment. `read` reads the compiled
+file of a project module (`readProjectModule`; the audit keeps what it read for its next module).
+`defsModules` are the modules of the definitions root the statement environment holds.
+`.error (class, message)`: refused. -/
+unsafe def restsOn (read : Name → IO ModuleData) (stmtEnv : Environment)
+    (defsConsts : Std.HashMap Name ConstantInfo) (defsModules : Array Name) (mod : Name) :
+    IO (Except (String × String) Rested) := do
+  let fail (cls msg : String) : IO (Except (String × String) Rested) := pure (.error (cls, msg))
+  let stmtModules := stmtEnv.header.moduleNames
+  let libEnv := stmtEnv.toKernelEnv
+  let mut defsModules := defsModules
+  -- The compiled lemma module and every project module under it that the statement environment
+  -- does not already hold, read from their own files (`readProjectClosure`), never imported a
+  -- second time.
+  unless isProject mod do
+    -- A module that does not exist is a fault, as it was when the module was imported here.
+    let f ← findOLean mod
+    unless ← f.pathExists do
+      throw <| IO.userError s!"object file '{f}' of module {mod} does not exist"
+    return ← fail "not-a-project-module" s!"{mod} is not under one of the project's libraries"
+  let stmtSet : NameSet := stmtModules.foldl (·.insert ·) {}
+  let ((), (_, closure)) ← (readProjectClosure read stmtSet.contains mod).run ({}, #[])
+  let mut consts : Std.HashMap Name ConstantInfo := {}
+  let mut projectModules : Array Name := #[]
+  for (m, d) in closure do
+    projectModules := projectModules.push m
+    if isDefs m then
+      defsModules := defsModules.push m
+      for imp in d.imports do
+        if isProject imp.module && !isDefs imp.module then
+          return ← fail "defs-root" s!"{m}, in the definitions root, imports {imp.module}, which is outside it. The definitions root may import only the pinned library and itself"
+    for c in d.constants do
+      if reserved.isPrefixOf c.name then
+        return ← fail "reserved-name" s!"{m} declares {c.name}; names under {reserved} belong to the checker"
+      -- A name of the pinned library or of the definitions root is theirs alone, whether or
+      -- not the declaring file imports the module that holds it. A second copy of one of
+      -- their theorems (`sameTheorem`) is left out of what is checked: the name stays theirs.
+      if let some l := libEnv.find? c.name then
+        if sameTheorem c l then continue
+        return ← fail "redeclares" s!"{m} declares {c.name}, a name the pinned library or the definitions root already declares. A project module may not declare it again"
+      -- Two project modules that declare one name: `importModules` refused that unless both are
+      -- the same theorem (an equation lemma Lean wrote in each); so does this.
+      if let some prev := consts[c.name]? then
+        if sameTheorem c prev then continue
+        throw <| IO.userError s!"import {m} failed, environment already contains '{c.name}'"
+      consts := consts.insert c.name c
+  -- The judged module's own data: the reduce-extra screen reads what it declares.
+  let modData? : Option ModuleData :=
+    match closure.find? (·.1 == mod) with
+    | some (_, d) => some d
+    | none => (stmtModules.idxOf? mod).map fun idx => stmtEnv.header.moduleData[idx]!
+
+  -- 1. KERNEL: every project constant goes to the kernel again. The definitions root went above,
+  -- on top of the pinned modules it imports, alone; everything else goes on top of the statement
+  -- environment, where a name that is already declared cannot be declared a second time.
+  let kenv ← try
+      libEnv.replay consts
+    catch e =>
+      return ← fail "kernel" s!"the kernel refused a declaration under {mod}: {e}"
+  -- What the walks below may rest on: a pinned constant, or a project constant the kernel has
+  -- just accepted (the replay passes over unsafe and partial ones, so they do not count).
+  let checked (n : Name) : Option ConstantInfo := do
+    let ci ← kenv.find? n
+    match stmtEnv.getModuleIdxFor? n with
+    | some idx =>
+      if isProject stmtModules[idx.toNat]! then
+        let c ← defsConsts[n]?
+        if c.isUnsafe || c.isPartial then none else some ci
+      else some ci
+    | none => if ci.isUnsafe || ci.isPartial then none else some ci
+
+  -- 2. THEOREM
+  let some ci := checked mod
+    | return ← fail "no-theorem" s!"the file declares no theorem named {mod} (one lemma, one file: the theorem carries the module's name)"
+  let .thmInfo thm := ci
+    | return ← fail "no-theorem" s!"{mod} is not a theorem"
+
+  -- 3. AXIOMS
+  let (_, w) := (walk checked mod).run {}
+  unless w.missing.isEmpty do
+    return ← fail "kernel" s!"{mod} rests on constants the kernel never accepted: {w.missing.toList}"
+  if w.axioms.contains ``sorryAx then
+    return ← fail "sorry" s!"{mod} rests on sorry (read from the compiled proof)"
+  let extra := w.axioms.filter (!allowedAxioms.contains ·)
+  unless extra.isEmpty do
+    return ← fail "axiom" s!"{mod} rests on axioms outside the allowlist: {extra.toList}"
+
+  return .ok { thm, kenv, checked, axioms := w.axioms, consts, projectModules, defsModules, modData? }
+
+/-- The kind `audit` (FEAT-14): steps 1-3 for `mod`, then for every module named in `listPath`
+(one a line, blank lines aside), on one statement environment, each compiled file read once for
+all of them. One line a module: `AUDIT <module> axioms [...]; ...` (it passed),
+`AUDIT-REJECTED <module> (<class>): ...` or `AUDIT-FAULT <module>: ...` (it could not be read or
+checked); then `AUDITED <n>: <p> passed, <r> rejected, <f> faults`. Never `ACCEPTED`: an audit says
+what a theorem rests on, not that it proves anything recorded. Exit 0: every module passed. -/
+unsafe def audit (stmtEnv : Environment) (defsConsts : Std.HashMap Name ConstantInfo)
+    (defsModules : Array Name) (mod : Name) (listPath : String) : IO UInt32 := do
+  let listed := ((← IO.FS.readFile listPath).splitOn "\n").map (fun l => l.trimAscii.toString) |>.filter (· != "")
+  let mods := #[mod] ++ listed.toArray.map String.toName
+  let cache ← IO.mkRef ({} : Std.HashMap Name ModuleData)
+  let read (m : Name) : IO ModuleData := do
+    if let some d := (← cache.get)[m]? then return d
+    let d ← readProjectModule m
+    cache.modify (·.insert m d)
+    return d
+  let mut passed := 0
+  let mut rejected := 0
+  let mut faults := 0
+  for m in mods do
+    match ← (restsOn read stmtEnv defsConsts defsModules m).toBaseIO with
+    | .ok (.ok r) =>
+      let axs := r.axioms.qsort (fun a b => a.toString < b.toString)
+      let n := (r.defsModules ++ r.projectModules.filter (!isDefs ·)).size
+      IO.println s!"AUDIT {m} axioms {axs.toList}; kernel re-checked {r.consts.size + defsConsts.size} constants of {n} modules"
+      passed := passed + 1
+    | .ok (.error (cls, msg)) =>
+      IO.println s!"AUDIT-REJECTED {m} ({cls}): {msg.replace "\n" " "}"
+      rejected := rejected + 1
+    | .error e =>
+      IO.println s!"AUDIT-FAULT {m}: {(toString e).replace "\n" " "}"
+      faults := faults + 1
+  IO.println s!"AUDITED {mods.size}: {passed} passed, {rejected} rejected, {faults} faults"
+  return if passed == mods.size then 0 else 1
+
 unsafe def run (modStr stmtPath kind : String) : IO UInt32 := do
   let mod := modStr.toName
   unless kind == "check" || kind == "refute" || kind == "reduce" || kind == "audit" do
     IO.eprintln s!"kind must be check, refute, reduce or audit, got {kind}"; return 3
   initSearchPath (← findSysroot)
-  -- An audit judges no statement: the file is never read.
+  -- An audit judges no statement: its file is a list of modules, read by `audit`.
   let stmt ← if kind == "audit" then pure "" else IO.FS.readFile stmtPath
 
   -- The statement environment: the whole pinned library and the definitions root, and nothing
@@ -594,90 +730,22 @@ unsafe def run (modStr stmtPath kind : String) : IO UInt32 := do
   if let some e ← defsKernel defsBaseImports defsList then
     return ← reject "kernel" s!"the kernel refused a declaration of the definitions root: {e}"
 
-  -- The compiled lemma module and every project module under it that the statement environment
-  -- does not already hold, read from their own files (`readProjectClosure`), never imported a
-  -- second time.
-  unless isProject mod do
-    -- A module that does not exist is a fault, as it was when the module was imported here.
-    let f ← findOLean mod
-    unless ← f.pathExists do
-      throw <| IO.userError s!"object file '{f}' of module {mod} does not exist"
-    return ← reject "not-a-project-module" s!"{mod} is not under one of the project's libraries"
-  let stmtSet : NameSet := stmtModules.foldl (·.insert ·) {}
-  let ((), (_, closure)) ← (readProjectClosure stmtSet.contains mod).run ({}, #[])
-  let mut consts : Std.HashMap Name ConstantInfo := {}
-  let mut projectModules : Array Name := #[]
-  let libEnv := stmtEnv.toKernelEnv
-  for (m, d) in closure do
-    projectModules := projectModules.push m
-    if isDefs m then
-      defsModules := defsModules.push m
-      for imp in d.imports do
-        if isProject imp.module && !isDefs imp.module then
-          return ← reject "defs-root" s!"{m}, in the definitions root, imports {imp.module}, which is outside it. The definitions root may import only the pinned library and itself"
-    for c in d.constants do
-      if reserved.isPrefixOf c.name then
-        return ← reject "reserved-name" s!"{m} declares {c.name}; names under {reserved} belong to the checker"
-      -- A name of the pinned library or of the definitions root is theirs alone, whether or
-      -- not the declaring file imports the module that holds it. A second copy of one of
-      -- their theorems (`sameTheorem`) is left out of what is checked: the name stays theirs.
-      if let some l := libEnv.find? c.name then
-        if sameTheorem c l then continue
-        return ← reject "redeclares" s!"{m} declares {c.name}, a name the pinned library or the definitions root already declares. A project module may not declare it again"
-      -- Two project modules that declare one name: `importModules` refused that unless both are
-      -- the same theorem (an equation lemma Lean wrote in each); so does this.
-      if let some prev := consts[c.name]? then
-        if sameTheorem c prev then continue
-        throw <| IO.userError s!"import {m} failed, environment already contains '{c.name}'"
-      consts := consts.insert c.name c
-  -- The judged module's own data: the reduce-extra screen reads what it declares.
-  let modData? : Option ModuleData :=
-    match closure.find? (·.1 == mod) with
-    | some (_, d) => some d
-    | none => (stmtModules.idxOf? mod).map fun idx => stmtEnv.header.moduleData[idx]!
-
-  -- 1. KERNEL: every project constant goes to the kernel again. The definitions root went above,
-  -- on top of the pinned modules it imports, alone; everything else goes on top of the statement
-  -- environment, where a name that is already declared cannot be declared a second time.
-  let kenv ← try
-      libEnv.replay consts
-    catch e =>
-      return ← reject "kernel" s!"the kernel refused a declaration under {mod}: {e}"
-  -- What the walks below may rest on: a pinned constant, or a project constant the kernel has
-  -- just accepted (the replay passes over unsafe and partial ones, so they do not count).
-  let checked (n : Name) : Option ConstantInfo := do
-    let ci ← kenv.find? n
-    match stmtEnv.getModuleIdxFor? n with
-    | some idx =>
-      if isProject stmtModules[idx.toNat]! then
-        let c ← defsConsts[n]?
-        if c.isUnsafe || c.isPartial then none else some ci
-      else some ci
-    | none => if ci.isUnsafe || ci.isPartial then none else some ci
-
-  -- 2. THEOREM
-  let some ci := checked mod
-    | return ← reject "no-theorem" s!"the file declares no theorem named {mod} (one lemma, one file: the theorem carries the module's name)"
-  let .thmInfo thm := ci
-    | return ← reject "no-theorem" s!"{mod} is not a theorem"
-
-  -- 3. AXIOMS
-  let (_, w) := (walk checked mod).run {}
-  unless w.missing.isEmpty do
-    return ← reject "kernel" s!"{mod} rests on constants the kernel never accepted: {w.missing.toList}"
-  if w.axioms.contains ``sorryAx then
-    return ← reject "sorry" s!"{mod} rests on sorry (read from the compiled proof)"
-  let extra := w.axioms.filter (!allowedAxioms.contains ·)
-  unless extra.isEmpty do
-    return ← reject "axiom" s!"{mod} rests on axioms outside the allowlist: {extra.toList}"
-
-  -- AUDIT (FEAT-14): 1-3 are all an audit decides. Its last line is never ACCEPTED.
+  -- AUDIT (FEAT-14): steps 1-3 only, for the fleet's modules; the file lists more of them.
   if kind == "audit" then
-    let axs := w.axioms.qsort (fun a b => a.toString < b.toString)
-    IO.println s!"MODULES {" ".intercalate (projectModules.filter (!isDefs ·) |>.toList.map toString)}"
-    IO.println s!"DEFS {" ".intercalate (defsModules.toList.map toString)}"
-    IO.println s!"AUDIT {mod} axioms {axs.toList}; kernel re-checked {consts.size + defsConsts.size} constants of {(defsModules ++ projectModules.filter (!isDefs ·)).toList}"
-    return 0
+    return ← audit stmtEnv defsConsts defsModules mod stmtPath
+
+  -- 1-3 for the module judged.
+  let rested ← match ← restsOn readProjectModule stmtEnv defsConsts defsModules mod with
+    | .error (cls, msg) => return ← reject cls msg
+    | .ok r => pure r
+  let libEnv := stmtEnv.toKernelEnv
+  let thm := rested.thm
+  let kenv := rested.kenv
+  let checked := rested.checked
+  let consts := rested.consts
+  let projectModules := rested.projectModules
+  let modData? := rested.modData?
+  defsModules := rested.defsModules
 
   -- 4. STATEMENT: elaborated against the pinned library and the definitions root, and nothing
   -- else of this project.
@@ -732,7 +800,7 @@ unsafe def run (modStr stmtPath kind : String) : IO UInt32 := do
     IO.println s!"CHILD {i + 1} {children[i].2}"
   IO.println s!"MODULES {" ".intercalate (projectModules.filter (!isDefs ·) |>.toList.map toString)}"
   IO.println s!"DEFS {" ".intercalate (defsModules.toList.map toString)}"
-  IO.println s!"ACCEPTED ({kind}): {mod}; axioms {w.axioms.toList}; kernel re-checked {consts.size + defsConsts.size} constants of {(defsModules ++ projectModules.filter (!isDefs ·)).toList}"
+  IO.println s!"ACCEPTED ({kind}): {mod}; axioms {rested.axioms.toList}; kernel re-checked {consts.size + defsConsts.size} constants of {(defsModules ++ projectModules.filter (!isDefs ·)).toList}"
   return 0
 
 end PEqualNPChecker

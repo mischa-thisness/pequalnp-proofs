@@ -184,7 +184,8 @@ for (const [m, kind, statement, want] of FIXTURES) {
 // ---- The fleet audit (FEAT-14): the verifier's audit kind, through tools/audit-fleet.sh ---------------------------
 
 // [module under CheckerSuite, 'pass' with its axioms, or the REJECTED class]. No statement is read: WrongStatement
-// passes (its theorem is sound, only not of the statement its row records).
+// passes (its theorem is sound, only not of the statement its row records). Three a verifier run (AUDIT_BATCH), so a
+// run's list file is read and the next run starts where it ended.
 const AUDITS = [
   ['Check', 'pass', '[]'],
   ['WithHelper', 'pass', '[]'],
@@ -198,7 +199,7 @@ const AUDITS = [
 const AUDIT = join(ROOT, 'tools', 'audit-fleet.sh');
 const LAKE_SHIM = join(ROOT, 'tools', 'bin', 'lake');
 const audit = (args) => spawnSync('sh', [AUDIT, 'audit', ...args], {
-  cwd: ROOT, encoding: 'utf8', env: { ...env(), AUDIT_LAKE: LAKE_SHIM }, timeout: 40 * 60_000, maxBuffer: 64 * 1024 * 1024 });
+  cwd: ROOT, encoding: 'utf8', env: { ...env(), AUDIT_LAKE: LAKE_SHIM, AUDIT_BATCH: '3' }, timeout: 40 * 60_000, maxBuffer: 64 * 1024 * 1024 });
 
 test('the fleet audit: steps 1-3 of the verifier on each module, never ACCEPTED, a REJECTED class for each refusal', { skip: missing ?? false, timeout: 45 * 60_000 }, () => {
   const mods = AUDITS.map(([m]) => `CheckerSuite.${m}`);
@@ -230,5 +231,5 @@ test('the fleet audit: steps 1-3 of the verifier on each module, never ACCEPTED,
 test('the fleet audit: a module that was never built is a fault (exit 3), never a pass', { skip: missing ?? false, timeout: 10 * 60_000 }, () => {
   const r = audit(['CheckerSuite.DoesNotCompile']);
   assert.equal(r.status, 3, r.stdout + r.stderr);
-  assert.match(r.stdout, /^AUDIT fault CheckerSuite\.DoesNotCompile exit 3 /m);
+  assert.match(r.stdout, /^AUDIT fault CheckerSuite\.DoesNotCompile .*does not exist/m);
 });

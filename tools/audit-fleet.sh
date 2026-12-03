@@ -19,15 +19,16 @@
 #                                                 or a few by name. One line a module on stdout:
 #                                                   AUDIT pass <module> axioms [...]
 #                                                   AUDIT rejected <module> <class> <the verifier's reason>
-#                                                   AUDIT fault <module> exit <n> <the last line it printed>
+#                                                   AUDIT fault <module> <why it could not be audited>
 #                                                 -o also writes them as JSON: {checker_version, commit, modules: [{module,
 #                                                 result, class, axioms, detail}]}, for the catalogue.
 #
 # Environment (audit): AUDIT_LAKE, the lake command, split on spaces (default `lake`; the workflow passes lake-locked.sh,
 # which runs the verifier as pnpverify); AUDIT_VERIFIER, the verifier binary (default lean/.lake/build/bin/checklemma);
-# AUDIT_TIMEOUT, seconds a module (default 1200, where `timeout` exists).
+# AUDIT_BATCH, modules a verifier run (default 60: each run loads the pinned library once); AUDIT_TIMEOUT, seconds a
+# run (default 3600, where `timeout` exists).
 # Exit: 0 every module passed; 1 a module was REJECTED (and none was a fault); 3 a fault or a wrong call.
-# Nothing here writes into the tree; the statement file the verifier is handed (it never reads it) is a temporary file.
+# Nothing here writes into the tree; the list file each verifier run is handed is a temporary file.
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(dirname "$here")
@@ -71,7 +72,7 @@ PY
 case "${1:-}" in
   statements|modules|outside-dependent) graph "$1"; exit $? ;;
   audit) shift ;;
-  *) sed -n '2,30p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 3 ;;
+  *) sed -n '2,31p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 3 ;;
 esac
 
 json=""
@@ -98,34 +99,59 @@ if [ -z "$verifier" ]; then
   if [ ! -e "$verifier" ] && [ -e "$verifier.exe" ]; then verifier="$(cd "$lean/.lake/build/bin" && pwd -W 2>/dev/null || pwd)/checklemma.exe"; fi
 fi
 [ -e "$verifier" ] || { echo "audit-fleet: no verifier at $verifier (lake build checklemma, in lean/)" >&2; exit 3; }
-limit=${AUDIT_TIMEOUT:-1200}
+limit=${AUDIT_TIMEOUT:-3600}
 case "$limit" in ''|*[!0-9]*) echo "audit-fleet: AUDIT_TIMEOUT must be a number of seconds" >&2; exit 3 ;; esac
+batch=${AUDIT_BATCH:-60}
+case "$batch" in ''|0|*[!0-9]*) echo "audit-fleet: AUDIT_BATCH must be a positive number" >&2; exit 3 ;; esac
 tmo=""; if command -v timeout >/dev/null 2>&1; then tmo="timeout -k 30 $limit"; fi
-# The statement file the calling form names; the audit kind never reads it.
-: > "$work/statement.lean"; chmod 0444 "$work/statement.lean"
+# BATCHES: one verifier run reads the pinned library once and audits the module it is named and every module of its
+# list file (lean/CheckLemma.lean, `audit`), so a module costs seconds instead of a library load each.
+awk -v b="$batch" -v d="$work" '{ f = sprintf("%s/batch.%06d", d, int((NR - 1) / b)); print > f }' "$work/modules"
 
 tab=$(printf '\t'); : > "$work/results.tsv"; worst=0
-while IFS= read -r m; do
-  [ -n "$m" ] || continue
+for chunk in "$work"/batch.*; do
+  [ -f "$chunk" ] || continue
+  first=$(head -n 1 "$chunk")
+  rm -f "$work/list"; tail -n +2 "$chunk" > "$work/list"; chmod 0444 "$work/list"
   # shellcheck disable=SC2086 # the lake command and the timeout are command words, split on purpose
-  (cd "$lean" && $tmo $lake_cmd env "$verifier" "$m" "$work/statement.lean" audit) > "$work/out" 2> "$work/err"
+  (cd "$lean" && $tmo $lake_cmd env "$verifier" "$first" "$work/list" audit) > "$work/out" 2> "$work/err"
   c=$?
-  last=$(tail -n 1 "$work/out" | tr -d '\r' | tr "$tab" ' ' | cut -c1-2000)
-  if [ "$c" = 0 ] && axs=$(printf '%s\n' "$last" | sed -n "s/^AUDIT $(printf '%s' "$m" | sed 's/\./\\./g') axioms \(\[[^]]*\]\);.*/\1/p") && [ -n "$axs" ]; then
-    echo "AUDIT pass $m axioms $axs"
-    printf '%s\tpass\t\t%s\t\n' "$m" "$axs" >> "$work/results.tsv"
-  elif [ "$c" = 1 ] && cls=$(printf '%s\n' "$last" | sed -n 's/^REJECTED (\([a-z-]*\)): .*/\1/p') && [ -n "$cls" ]; then
-    why=${last#*): }
-    echo "AUDIT rejected $m $cls $why"
-    printf '%s\trejected\t%s\t\t%s\n' "$m" "$cls" "$why" >> "$work/results.tsv"
-    [ "$worst" -ge 1 ] || worst=1
-  else
-    [ -n "$last" ] || last=$(tail -n 1 "$work/err" | tr -d '\r' | tr "$tab" ' ' | cut -c1-2000)
-    echo "AUDIT fault $m exit $c $last"
-    printf '%s\tfault\t\t\texit %s: %s\n' "$m" "$c" "$last" >> "$work/results.tsv"
-    worst=3
-  fi
-done < "$work/modules"
+  tr -d '\r' < "$work/out" | tr "$tab" ' ' > "$work/lines"
+  last=$(tail -n 1 "$work/lines" | cut -c1-2000)
+  [ -n "$last" ] || last=$(tail -n 1 "$work/err" | tr -d '\r' | tr "$tab" ' ' | cut -c1-2000)
+  while IFS= read -r m; do
+    # The verifier's own line for this module, matched on the name as a whole field.
+    line=$(awk -v m="$m" '($1 == "AUDIT" || $1 == "AUDIT-REJECTED") && $2 == m { print; exit } $1 == "AUDIT-FAULT" && $2 == m ":" { print; exit }' "$work/lines" | cut -c1-2000)
+    case "$line" in
+      "AUDIT $m axioms ["*)
+        axs=$(printf '%s\n' "$line" | sed -n 's/^AUDIT [^ ]* axioms \(\[[^]]*\]\);.*/\1/p')
+        echo "AUDIT pass $m axioms $axs"
+        printf '%s\tpass\t\t%s\t\n' "$m" "$axs" >> "$work/results.tsv" ;;
+      "AUDIT-REJECTED $m ("*)
+        cls=$(printf '%s\n' "$line" | sed -n 's/^AUDIT-REJECTED [^ ]* (\([a-z-]*\)): .*/\1/p'); why=${line#*): }
+        echo "AUDIT rejected $m $cls $why"
+        printf '%s\trejected\t%s\t\t%s\n' "$m" "$cls" "$why" >> "$work/results.tsv"
+        [ "$worst" -ge 1 ] || worst=1 ;;
+      "AUDIT-FAULT $m: "*)
+        why=${line#"AUDIT-FAULT $m: "}
+        echo "AUDIT fault $m $why"
+        printf '%s\tfault\t\t\t%s\n' "$m" "$why" >> "$work/results.tsv"; worst=3 ;;
+      *)
+        # No line of its own. A REJECTED line for the whole run (the definitions root, before any module) rejects
+        # every module, which rests on that root; anything else is a fault: the verifier stopped before it.
+        cls=$(printf '%s\n' "$last" | sed -n 's/^REJECTED (\([a-z-]*\)): .*/\1/p')
+        if [ "$c" = 1 ] && [ -n "$cls" ]; then
+          why=${last#*): }
+          echo "AUDIT rejected $m $cls $why"
+          printf '%s\trejected\t%s\t\t%s\n' "$m" "$cls" "$why" >> "$work/results.tsv"
+          [ "$worst" -ge 1 ] || worst=1
+        else
+          echo "AUDIT fault $m the verifier stopped (exit $c) before it reached this module: $last"
+          printf '%s\tfault\t\t\texit %s: %s\n' "$m" "$c" "$last" >> "$work/results.tsv"; worst=3
+        fi ;;
+    esac
+  done < "$chunk"
+done
 
 if [ -n "$json" ]; then
   version=$(sed -n "s/^export const CHECKER_VERSION = '\([^']*\)'.*/\1/p" "$root/tools/check-lean.mjs")

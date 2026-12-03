@@ -57,7 +57,7 @@ import { counterRose, diedOfMemory, oomKills } from './check-lean-memory.mjs';
 // THE VERSION, printed first on stdout (`CHECKER check-lean <n>`) and recorded with every verdict (authoritative.yml).
 // Any change to this file or to lean/CheckLemma.lean bumps it and appends one line to tools/checker-versions.txt
 // (tools/checker-version.test.mjs fails until both are done).
-export const CHECKER_VERSION = 'check-lean 11';   // prints its version; the check run records version, base, toolchain and Mathlib
+export const CHECKER_VERSION = 'check-lean 12';   // prints its version; the check run records version, base, toolchain and Mathlib
 const DEFS_ROOT = 'PEqualNP.Defs';
 const CHECKER_LEAN_DIR = join(dirname(dirname(fileURLToPath(import.meta.url))), 'lean');
 const LEAN_DIR = process.env.PEQUALNP_REPO_ROOT ? join(process.env.PEQUALNP_REPO_ROOT, 'lean') : CHECKER_LEAN_DIR;
