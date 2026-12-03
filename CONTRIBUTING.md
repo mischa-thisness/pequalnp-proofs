@@ -162,6 +162,12 @@ Classical.choice and Quot.sound, a declaration the kernel refuses or a missing t
 With no module named it audits every statement module (`tools/audit-fleet.sh statements` lists them), which must be
 built first.
 
+`.github/workflows/fleet-audit.yml` does the whole fleet on `main`: it compiles every module of our own as the locked
+account (the outside folder aside), then the modules that import outside proofs and a rotating sample of outside
+proofs, and audits every statement module as the verifier's account. It fails unless all of that passes, and prints
+the audit as JSON for the catalogue. Start it by hand from `main`; it runs nightly only once a maintainer sets the
+repository variable `FLEET_AUDIT_SCHEDULE` to `on`.
+
 ### Changing the definitions root (maintainers)
 
 The definitions root (`lean/PEqualNP/Defs.lean` and `lean/PEqualNP/Defs/`) fixes what every posted statement and every

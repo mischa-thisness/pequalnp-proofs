@@ -1,0 +1,354 @@
+# THE FLEET AUDIT of main (SEC-9, COR-5, FEAT-14). The check runs judge outside proofs, and library-build compiles a
+# pull request of ours once; nothing else compiles the fleet (every program folder under lean/PEqualNP/ but Defs and
+# Outside) after it lands, and nothing walks the axioms of a fleet theorem that no outside proof imports. This run does
+# both, on the tip of main:
+#
+#   1. THE TREE. Every module of our own (tools/audit-fleet.sh modules: all of lean/PEqualNP/ but the outside folder)
+#      compiles as the locked account (lake-locked.sh: no network, an empty environment, write access to the output
+#      folders of the program folders only), with the outside folder aside. The definitions root and the verifier are
+#      built by the trusted step, before any fleet byte compiles.
+#   2. THE MODULES THAT IMPORT OUTSIDE PROOFS (tools/audit-fleet.sh outside-dependent) compile after it, as the locked
+#      account, with the outside folder present, as in library-build's full mode.
+#   3. A ROTATING SAMPLE of the outside proofs (input sample, default 25; a different window of the folder each day)
+#      compiles again on the new tree, as authoritative compiles an outside file.
+#   4. THE AUDIT. tools/audit-fleet.sh runs the verifier's audit kind (lean/CheckLemma.lean) on every statement module
+#      (lean/PEqualNP/<program>/L<n>*.lean), as the verifier's own account (pnpverify, lake-locked.sh env): the kernel
+#      replay, the theorem named after its module, and the axiom walk. Anything but propext, Classical.choice and
+#      Quot.sound, a sorry, a declaration the kernel refuses or a missing theorem is REJECTED.
+#
+# The run FAILS unless the tree builds, every outside-dependent module builds, every sample file compiles and every
+# statement module passes the audit. Its last step prints `FLEET AUDIT: ...` and, between two markers, the audit as JSON
+# (tools/audit-fleet.sh -o: per module, the axioms its theorem rests on), for the catalogue. It judges no pull request
+# and writes nothing anywhere: contents: read, no secret, no action, no checkout credential.
+#
+# WHEN. By hand (workflow_dispatch) from the default branch. Nightly on a schedule ONLY where the repository variable
+# FLEET_AUDIT_SCHEDULE is "on": the job's `if:` skips every scheduled run elsewhere (a fork, or this repository until a
+# maintainer sets it), so the schedule never starts a six-hour build nobody asked for.
+name: fleet-audit
+
+on:
+  workflow_dispatch:
+    inputs:
+      sample:
+        description: How many outside proofs to compile again on the new tree, a window of the folder that moves each day (0 for none, at most 200)
+        required: false
+        type: string
+        default: "25"
+  schedule:
+    - cron: '23 3 * * *'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fleet-audit
+  cancel-in-progress: false
+
+jobs:
+  audit:
+    # A scheduled run only where FLEET_AUDIT_SCHEDULE is "on" (see the header); a hand start always.
+    if: github.event_name == 'workflow_dispatch' || vars.FLEET_AUDIT_SCHEDULE == 'on'
+    # As library-build: CHECK_RUNNER may name a larger hosted runner of the fixed list; anything else is the standard
+    # runner. The first step refuses a runner that is not GitHub-hosted (SEC-14).
+    runs-on: ${{ contains(fromJSON('["pnp-4core","pnp-8core","pnp-2core"]'), vars.CHECK_RUNNER) && vars.CHECK_RUNNER || 'ubuntu-24.04' }}
+    timeout-minutes: 360
+    env:
+      SAMPLE: ${{ inputs.sample || '25' }}
+      DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+      W: /opt/pnp
+      # THE PINNED ELAN: the same two lines as authoritative.yml; change the files together.
+      ELAN_VERSION: v4.4.0
+      ELAN_SHA256: 0e8250aa2be86c7af929ade68db617af9edc8b9ccf6eaf5ece228250d0d032e2
+      # The sample: each file under the checker's own time limit for a proof file, all of them under SAMPLE_CAP_S.
+      SAMPLE_EACH_S: "1200"
+      SAMPLE_CAP_S: "3600"
+    steps:
+      # SEC-14, as library-build: every later step assumes a machine that is thrown away after this job.
+      - name: Refuse a runner that is not GitHub-hosted
+        run: |
+          [ "${RUNNER_ENVIRONMENT:-}" = github-hosted ] || { echo "FAULT: not a GitHub-hosted runner (RUNNER_ENVIRONMENT=${RUNNER_ENVIRONMENT:-unset}); nothing was run"; exit 1; }
+      - name: Refuse malformed inputs and a run from another branch
+        run: |
+          set -eu
+          printf '%s' "$SAMPLE" | grep -Eqx '0|[1-9][0-9]{0,2}' && [ "$SAMPLE" -le 200 ] || { echo "REFUSED: sample must be a number from 0 to 200"; exit 1; }
+          [ "$GITHUB_REF" = "refs/heads/$DEFAULT_BRANCH" ] || { echo "REFUSED: start this run from $DEFAULT_BRANCH"; exit 1; }
+          printf '%s' "$GITHUB_SHA" | grep -Eqx '[0-9a-f]{40}' || { echo "REFUSED: no commit to audit"; exit 1; }
+          sudo mkdir -p "$W" && sudo chown "$(id -u):$(id -g)" "$W"
+          mkdir -p "$W/in"
+
+      - name: Check out main at this run's commit (plain git, no stored credentials)
+        run: |
+          set -eu
+          git init -q "$W/base"
+          git -C "$W/base" fetch -q --no-tags --depth 1 "https://github.com/${GITHUB_REPOSITORY}.git" "$GITHUB_SHA"
+          git -C "$W/base" checkout -q --detach FETCH_HEAD
+          [ "$(git -C "$W/base" rev-parse HEAD)" = "$GITHUB_SHA" ]
+          echo "main at $GITHUB_SHA"
+
+      - name: Install the pinned Lean toolchain
+        env:
+          # Read-only, for the download of the prebuilt base (a release of this repository) alone.
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          export ELAN_HOME="$W/elan"
+          # THE PREBUILT BASE, as library-build: restored ONLY when .github/base.lock records the key and the bytes have
+          # its sha256 and size (.github/scripts/base.sh); no recorded archive or no download: the cold path. Other
+          # bytes: a FAULT, nothing extracted. The archive's definitions root and verifier are main's own, built by the
+          # base workflow; the fleet is compiled again below as the locked account.
+          k=$(bash "$W/base/.github/scripts/base.sh" key "$W/base" "$ELAN_VERSION") || { printf '%s\n' "$k"; exit 1; }
+          set +e; bash "$W/base/.github/scripts/base.sh" restore "$W" "$W/base/.github/base.lock" "$k" "$GITHUB_REPOSITORY"; rc=$?; set -e
+          case "$rc" in
+            0) echo "BASE_RESTORED=yes" >> "$GITHUB_ENV" ;;
+            2) echo "BASE_RESTORED=no" >> "$GITHUB_ENV"
+               sh "$W/base/.github/scripts/install-elan.sh" "$ELAN_VERSION" "$ELAN_SHA256" "$ELAN_HOME" "$(cat "$W/base/lean/lean-toolchain")" "$W/base/.github/base.lock"
+               ;;
+            *) exit 1 ;;
+          esac
+          cd "$W/base/lean"
+          tc=$(dirname "$("$ELAN_HOME/bin/elan" which lake)")
+          [ -x "$tc/lake" ] && [ -x "$tc/lean" ]
+          echo "TC_BIN=$tc" >> "$GITHUB_ENV"
+
+      - name: Fetch the prebuilt Mathlib and build the trusted parts (the outside folder aside)
+        run: |
+          set -eu
+          cd "$W/base/lean"
+          export PATH="$TC_BIN:$PATH" PEQUALNP_REAL_LAKE="$TC_BIN/lake" PEQUALNP_HOME="$W/queue" LAKE_ARTIFACT_CACHE=false
+          [ "$BASE_RESTORED" = yes ] || "$TC_BIN/lake" exe cache get
+          # THE PINNED LIBRARY (SEC-6): the compiled Mathlib must be the one .github/base.lock pins. Other bytes: a FAULT.
+          bash "$W/base/.github/scripts/base.sh" verify-packages . "$W/base/.github/base.lock"
+          # The lists, read from the files and their import lines (text only, nothing compiled yet).
+          sh ../tools/audit-fleet.sh modules > "$W/in/modules.txt"
+          sh ../tools/audit-fleet.sh outside-dependent > "$W/in/outside-dependent.txt"
+          sh ../tools/audit-fleet.sh statements > "$W/in/statements.txt"
+          echo "$(grep -c . "$W/in/modules.txt") module(s) build with the outside folder aside, $(grep -c . "$W/in/outside-dependent.txt") import outside proofs, $(grep -c . "$W/in/statements.txt") statement module(s) to audit"
+          # Base code only: the verifier (it imports Lean alone), Mathlib, and every module of the definitions root, by
+          # name. The verifier reads the definitions root with its initializers run, so no fleet compile may write it.
+          set -- checklemma +Mathlib
+          while IFS= read -r m; do case "$m" in PEqualNP.Defs|PEqualNP.Defs.*) set -- "$@" "+$m" ;; esac; done < "$W/in/modules.txt"
+          aside="$W/aside"; mkdir "$aside"
+          restore() {
+            if [ -e "$aside/Outside" ]; then
+              if [ -e PEqualNP/Outside ] || [ -L PEqualNP/Outside ]; then echo "FAULT: a folder of outside files appeared during the base build; the saved one was not put back"; exit 1; fi
+              mv "$aside/Outside" PEqualNP/Outside
+            fi
+          }
+          trap restore EXIT
+          [ ! -e PEqualNP/Outside ] || mv PEqualNP/Outside "$aside/Outside"
+          [ ! -e PEqualNP/Outside ] || { echo "FAULT: the folder of outside files could not be moved aside"; exit 1; }
+          ../tools/bin/lake build "$@"
+          restore; trap - EXIT
+          if [ -n "$(find .lake/build/lib/lean/PEqualNP/Outside .lake/build/ir/PEqualNP/Outside -type f 2>/dev/null | head -n 1)" ]; then
+            echo "FAULT: the base step built an outside-written module"; exit 1
+          fi
+
+      - name: Lock the tree
+        run: |
+          set -eu
+          printf '[safe]\n\tdirectory = *\n' > "$W/in/gitconfig"
+          sudo useradd --system --create-home --shell /usr/sbin/nologin outsider
+          # The verifier's account (SEC-2), as authoritative: it parses what outsider compiled, so it is neither account.
+          sudo useradd --system --create-home --shell /usr/sbin/nologin pnpverify
+          mkdir -m 755 "$W/verify"
+          chmod -R a+rX,go-w "$W"
+          # What the locked account may write: the output folders of each program folder (never the definitions root's,
+          # never bin, which holds the verifier) for the tree; those and the outside folder's for the modules that import
+          # outside proofs; the outside folder's alone for the sample.
+          fleet=""
+          for p in $(cd "$W/base/lean/PEqualNP" && find . -mindepth 1 -maxdepth 1 -type d | sed 's|^\./||' | LC_ALL=C sort); do
+            printf '%s' "$p" | grep -Eqx '[A-Za-z0-9_]+' || { echo "FAULT: a program folder with an unexpected name"; exit 1; }
+            case "$p" in Defs|Outside) continue ;; esac
+            for k in lib/lean ir; do
+              mkdir -p "$W/base/lean/.lake/build/$k/PEqualNP/$p"; sudo chown -R outsider:outsider "$W/base/lean/.lake/build/$k/PEqualNP/$p"
+              fleet="${fleet:+$fleet:}$W/base/lean/.lake/build/$k/PEqualNP/$p"
+            done
+          done
+          outside=""
+          for k in lib/lean ir; do
+            mkdir -p "$W/base/lean/.lake/build/$k/PEqualNP/Outside"; sudo chown outsider:outsider "$W/base/lean/.lake/build/$k/PEqualNP/Outside"
+            outside="${outside:+$outside:}$W/base/lean/.lake/build/$k/PEqualNP/Outside"
+          done
+          { echo "PNP_RW_FLEET=$fleet"; echo "PNP_RW_OUTSIDE=$outside"; } >> "$GITHUB_ENV"
+          mkdir -m 700 -p "$RUNNER_TEMP/builds"
+          PNP_TC_BIN="$TC_BIN" PNP_GITCONFIG="$W/in/gitconfig" PNP_BUILD_LOGS="$RUNNER_TEMP/builds" PNP_RW_DIRS="$fleet:$outside" PNP_VERIFY_USER=pnpverify \
+            sh "$W/base/.github/scripts/lake-locked.sh" probe || { echo "FAULT: the namespace of the locked build could not be made ready on this runner"; exit 1; }
+
+      - name: Swap space for the build (as library-build)
+        run: |
+          set -eu
+          pick() { df -m --output=avail,target / /mnt 2>/dev/null | awk 'NR>1' | sort -rn | awk 'NR==1{print $2}'; }
+          avail() { df -m --output=avail "$1" | awk 'NR==2{print $1}'; }
+          d=$(pick)
+          if [ $(( $(avail "$d") - 6144 )) -lt 12288 ] || [ "$(avail /)" -lt 6144 ]; then
+            sudo rm -rf /usr/local/lib/android /opt/ghc /usr/local/.ghcup /usr/share/swift /opt/hostedtoolcache/CodeQL
+            d=$(pick)
+          fi
+          mb=$(( $(avail "$d") - 6144 )); [ "$mb" -le 12288 ] || mb=12288
+          [ "$mb" -ge 1024 ] || { echo "FAULT: no room for a swap file of at least 1 GB"; exit 1; }
+          f="${d%/}/pnp-swap"
+          if ! { sudo fallocate -l "${mb}M" "$f" && sudo chmod 600 "$f" && sudo mkswap -q "$f" && sudo swapon "$f"; }; then
+            sudo swapoff "$f" 2>/dev/null || true; sudo rm -f "$f"
+            sudo dd if=/dev/zero of="$f" bs=1M count="$mb" status=none && sudo chmod 600 "$f" && sudo mkswap -q "$f" && sudo swapon "$f" \
+              || { echo "FAULT: the swap file could not be turned on (fallocate and dd both failed)"; exit 1; }
+          fi
+          swapon --show
+          free -m
+
+      - name: Build the tree as the locked account (the outside folder aside)
+        id: build
+        timeout-minutes: 215
+        run: |
+          set +e -u
+          export PATH=/usr/bin:/bin
+          cd "$W/base/lean"
+          aside="$W/aside2"; mkdir "$aside"; [ ! -e PEqualNP/Outside ] || mv PEqualNP/Outside "$aside/Outside"
+          # Every module of our own but the definitions root (built by the trusted step) and those that import outside proofs.
+          set --
+          while IFS= read -r m; do case "$m" in PEqualNP.Defs|PEqualNP.Defs.*) ;; *) set -- "$@" "$m" ;; esac; done < "$W/in/modules.txt"
+          limit=12600
+          # Lean threads: the smaller of the cores and the memory in GB divided by 4 (as library-build's full mode).
+          threads=$(nproc 2>/dev/null || echo 3); case "$threads" in ''|*[!0-9]*) threads=3 ;; esac
+          bymem=$(( $(awk '/^MemTotal:/{print $2}' /proc/meminfo) / 4194304 )); [ "$bymem" -ge 1 ] || bymem=1
+          [ "$threads" -le "$bymem" ] || threads=$bymem
+          echo "the locked build compiles $# module(s), $threads Lean thread(s)"
+          touch "$RUNNER_TEMP/build.marker"
+          # MEMORY, as library-build: one limit below the machine's memory, swap beyond it, and the memory watch, which
+          # ends the build as a FAULT if the machine runs short or the build makes no progress for 8 minutes.
+          mem=$(awk '/^MemTotal:/{print $2}' /proc/meminfo)
+          old=$(( mem - 1572864 )); [ "$old" -le 6815744 ] || old=6815744
+          cap=$(( mem - 3145728 )); [ "$cap" -ge "$old" ] || cap=$old
+          unit="pnp-fleetaudit-$GITHUB_RUN_ID"; cg="/sys/fs/cgroup/system.slice/$unit.scope"
+          mkdir -m 700 -p "$RUNNER_TEMP/sampler"; MARK="$RUNNER_TEMP/sampler/markers"; : > "$MARK"; : > "$RUNNER_TEMP/checker.err"
+          t0=$(date +%s)
+          sh "$W/base/.github/scripts/memory-watch.sh" "$RUNNER_TEMP/sampler" "$cg" "$unit" "$t0" "$cap" "$MARK" "$RUNNER_TEMP/checker.err" &
+          watch=$!
+          sudo /usr/bin/systemd-run --quiet --scope --collect --unit="$unit" -p MemoryMax="${cap}K" --uid="$(id -u)" --gid="$(id -g)" \
+          /usr/bin/env -i HOME="$HOME" LANG=C.UTF-8 PATH="$TC_BIN:/usr/bin:/bin" \
+              PNP_TC_BIN="$TC_BIN" PNP_GITCONFIG="$W/in/gitconfig" PNP_BUILD_LOGS="$RUNNER_TEMP/builds" PNP_RW_DIRS="$PNP_RW_FLEET" PNP_LEAN_THREADS="$threads" \
+            timeout -k 30 "$limit" sh "$W/base/.github/scripts/lake-locked.sh" build "$@" > "$RUNNER_TEMP/build.out" 2> "$RUNNER_TEMP/build.err"
+          code=$?
+          pk=$(cat "$cg/memory.peak" 2>/dev/null); printf '%s' "$pk" | grep -Eqx '[0-9]+' || pk=$(cat "$RUNNER_TEMP/sampler/peak" 2>/dev/null)
+          printf '%s' "$pk" | grep -Eqx '[0-9]+' || pk=0
+          touch "$RUNNER_TEMP/sampler/done"; kill "$watch" 2>/dev/null; pkill -P "$watch" 2>/dev/null
+          echo "the locked build: $(( $(date +%s) - t0 )) s, peak memory $((pk / 1048576)) MB of a $((cap / 1024)) MB limit, $(nproc) core(s), $threads thread(s)" | tee "$RUNNER_TEMP/baseline.txt"
+          if grep -q '^memory watch: the MACHINE is running short\|^no progress: ' "$MARK" 2>/dev/null; then code=137; fi
+          sudo /usr/bin/pkill -KILL -u outsider || true
+          if [ -e "$aside/Outside" ]; then mv "$aside/Outside" PEqualNP/Outside; fi
+          ls "$RUNNER_TEMP"/builds/*/nsfail >/dev/null 2>&1 && code=97
+          # As library-build: every file the build wrote is the locked account's, and no outside module was compiled.
+          [ -z "$(find .lake/build -newer "$RUNNER_TEMP/build.marker" -type f ! -user outsider -print -quit 2>/dev/null)" ] || code=98
+          [ -z "$(find .lake/build/lib/lean/PEqualNP/Outside .lake/build/ir/PEqualNP/Outside -newer "$RUNNER_TEMP/build.marker" -type f 2>/dev/null | head -n 1)" ] || code=96
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+
+      - name: The rotating sample - outside proofs compiled again on the new tree
+        id: sample
+        if: (steps.build.outputs.code == '0' || steps.build.outputs.code == '1') && env.SAMPLE != '0'
+        timeout-minutes: 70
+        run: |
+          set +e -u
+          export PATH=/usr/bin:/bin
+          cd "$W/base/lean"
+          # WHICH: SAMPLE consecutive files of the sorted outside folder, from a start that moves by SAMPLE each day, so
+          # the whole folder comes round in time. Paths of our own repository; nothing of a file's contents is read here.
+          git -C "$W/base" ls-files -- lean/PEqualNP/Outside/ | grep -E '^lean/PEqualNP/Outside/[A-Za-z0-9_]+\.lean$' | LC_ALL=C sort > "$RUNNER_TEMP/outside.txt"
+          all=$(grep -c . "$RUNNER_TEMP/outside.txt"); [ "$all" -gt 0 ] || all=1
+          start=$(( ($(date -u +%s) / 86400 * SAMPLE) % all ))
+          awk -v s="$start" -v k="$SAMPLE" -v n="$all" '{ if ((NR - 1 - s + n) % n < k) print }' "$RUNNER_TEMP/outside.txt" > "$RUNNER_TEMP/sample.txt"
+          n=$(grep -c . "$RUNNER_TEMP/sample.txt"); pass=0; : > "$RUNNER_TEMP/sample-failed.txt"; t0=$(date +%s)
+          echo "the sample: $n of $all outside files, from number $((start + 1)) of the sorted folder"
+          while IFS= read -r f; do
+            m=$(printf '%s' "${f#lean/}" | sed 's/\.lean$//' | tr / .)
+            left=$(( SAMPLE_CAP_S - ($(date +%s) - t0) )); each=$SAMPLE_EACH_S; [ "$left" -ge "$each" ] || each=$left
+            if [ "$each" -le 0 ]; then echo "SAMPLE NOT RUN (the total time cap was reached): $f" >> "$RUNNER_TEMP/sample-failed.txt"; continue; fi
+            /usr/bin/env -i HOME="$HOME" LANG=C.UTF-8 PATH="$TC_BIN:/usr/bin:/bin" \
+                PNP_TC_BIN="$TC_BIN" PNP_GITCONFIG="$W/in/gitconfig" PNP_BUILD_LOGS="$RUNNER_TEMP/builds" PNP_RW_DIRS="$PNP_RW_OUTSIDE" PNP_LEAN_THREADS=3 \
+              timeout -k 30 "$each" sh "$W/base/.github/scripts/lake-locked.sh" build "$m" > /dev/null 2>&1
+            c=$?; sudo /usr/bin/pkill -KILL -u outsider || true
+            if [ "$c" = 0 ]; then pass=$((pass + 1)); else echo "SAMPLE FAILED (exit $c): $f" >> "$RUNNER_TEMP/sample-failed.txt"; fi
+          done < "$RUNNER_TEMP/sample.txt"
+          echo "pass=$pass" >> "$GITHUB_OUTPUT"; echo "n=$n" >> "$GITHUB_OUTPUT"
+          echo "the sample: $pass of $n compiled in $(( $(date +%s) - t0 )) s"
+
+      - name: The modules that import outside proofs, with the outside folder present
+        id: dep
+        if: steps.build.outputs.code == '0' || steps.build.outputs.code == '1'
+        timeout-minutes: 60
+        run: |
+          set +e -u
+          export PATH=/usr/bin:/bin
+          cd "$W/base/lean"
+          # As library-build's full mode: the locked account, the outside folder in place, one build a module.
+          n=0; pass=0; : > "$RUNNER_TEMP/dep-failed.txt"
+          while IFS= read -r m; do
+            [ -n "$m" ] || continue; n=$((n + 1))
+            /usr/bin/env -i HOME="$HOME" LANG=C.UTF-8 PATH="$TC_BIN:/usr/bin:/bin" \
+                PNP_TC_BIN="$TC_BIN" PNP_GITCONFIG="$W/in/gitconfig" PNP_BUILD_LOGS="$RUNNER_TEMP/builds" PNP_RW_DIRS="$PNP_RW_FLEET:$PNP_RW_OUTSIDE" PNP_LEAN_THREADS=3 \
+              timeout -k 30 1800 sh "$W/base/.github/scripts/lake-locked.sh" build "$m" >> "$RUNNER_TEMP/dep.out" 2>> "$RUNNER_TEMP/dep.err"
+            c=$?; sudo /usr/bin/pkill -KILL -u outsider || true
+            if [ "$c" = 0 ]; then pass=$((pass + 1)); else echo "OUTSIDE-DEPENDENT MODULE FAILED (exit $c): $m" >> "$RUNNER_TEMP/dep-failed.txt"; fi
+          done < "$W/in/outside-dependent.txt"
+          echo "pass=$pass" >> "$GITHUB_OUTPUT"; echo "n=$n" >> "$GITHUB_OUTPUT"
+          echo "the modules that import outside proofs: $pass of $n built"
+
+      - name: The axiom audit of every statement module, as the verifier's account
+        id: audit
+        if: steps.build.outputs.code == '0' || steps.build.outputs.code == '1'
+        timeout-minutes: 120
+        run: |
+          set +e -u
+          export PATH=/usr/bin:/bin
+          chmod -R a+rX "$W/base/lean/.lake/build" 2>/dev/null || sudo chmod -R a+rX "$W/base/lean/.lake/build"
+          # tools/audit-fleet.sh hands the modules, 60 a run, to lake-locked.sh env: the verifier, as pnpverify, in its own
+          # read-only, network-less namespace, reading the list of modules the script wrote. After a tree build that FAILED
+          # (some modules did not compile) the audit still runs: a module that did not build is a fault line, never a pass.
+          /usr/bin/env -i HOME="$HOME" LANG=C.UTF-8 PATH="$TC_BIN:/usr/bin:/bin" TMPDIR="$RUNNER_TEMP" \
+              AUDIT_LAKE="sh $W/base/.github/scripts/lake-locked.sh" AUDIT_VERIFIER="$W/base/lean/.lake/build/bin/checklemma" AUDIT_BATCH=60 AUDIT_TIMEOUT=3600 \
+              PNP_TC_BIN="$TC_BIN" PNP_GITCONFIG="$W/in/gitconfig" PNP_BUILD_LOGS="$RUNNER_TEMP/builds" PNP_RW_DIRS="$PNP_RW_FLEET" PNP_LEAN_THREADS=3 \
+              PNP_VERIFY_USER=pnpverify PNP_VERIFY_DIR="$W/verify" PNP_VERIFIER="$W/base/lean/.lake/build/bin/checklemma" \
+            sh "$W/base/tools/audit-fleet.sh" audit -o "$RUNNER_TEMP/fleet-audit.json" $(cat "$W/in/statements.txt") > "$RUNNER_TEMP/audit.out" 2> "$RUNNER_TEMP/audit.err"
+          code=$?
+          sudo /usr/bin/pkill -KILL -u pnpverify || true
+          ls "$RUNNER_TEMP"/builds/*/nsfail >/dev/null 2>&1 && code=97
+          n=$(grep -c '^AUDIT ' "$RUNNER_TEMP/audit.out"); p=$(grep -c '^AUDIT pass ' "$RUNNER_TEMP/audit.out")
+          echo "code=$code" >> "$GITHUB_OUTPUT"; echo "n=$n" >> "$GITHUB_OUTPUT"; echo "pass=$p" >> "$GITHUB_OUTPUT"
+
+      - name: The verdict
+        if: always()
+        env:
+          CODE: ${{ steps.build.outputs.code }}
+          PASS: ${{ steps.sample.outputs.pass }}
+          N: ${{ steps.sample.outputs.n }}
+          DPASS: ${{ steps.dep.outputs.pass }}
+          DN: ${{ steps.dep.outputs.n }}
+          ACODE: ${{ steps.audit.outputs.code }}
+          APASS: ${{ steps.audit.outputs.pass }}
+          AN: ${{ steps.audit.outputs.n }}
+        run: |
+          export PATH=/usr/bin:/bin
+          set -u
+          quoted() { tr -d '\000-\010\013-\037\177' | cut -c1-2000 | sed 's/^/  | /'; }
+          stop="stop-$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')"
+          echo "::stop-commands::$stop"
+          tail -n 60 "$RUNNER_TEMP/build.out" 2>/dev/null | quoted; tail -n 60 "$RUNNER_TEMP/build.err" 2>/dev/null | quoted
+          tail -n 40 "$RUNNER_TEMP/dep.out" 2>/dev/null | quoted; tail -n 40 "$RUNNER_TEMP/dep.err" 2>/dev/null | quoted
+          # Every audit line that is not a pass, then the JSON for the catalogue between its two markers.
+          grep -v '^AUDIT pass ' "$RUNNER_TEMP/audit.out" 2>/dev/null | quoted; tail -n 20 "$RUNNER_TEMP/audit.err" 2>/dev/null | quoted
+          if [ -s "$RUNNER_TEMP/fleet-audit.json" ]; then
+            echo "FLEET-AUDIT-JSON-BEGIN"; tr -d '\000-\010\013-\037\177' < "$RUNNER_TEMP/fleet-audit.json"; echo "FLEET-AUDIT-JSON-END"
+          fi
+          echo "::$stop::"
+          cat "$RUNNER_TEMP/sample-failed.txt" "$RUNNER_TEMP/dep-failed.txt" 2>/dev/null | tr -cd 'A-Za-z0-9_./:() \n-'
+          cat "$RUNNER_TEMP/baseline.txt" 2>/dev/null | tr -cd 'A-Za-z0-9_.,:() \n-'
+          ok=yes
+          case "${CODE:-}" in
+            0) v=BUILT ;; 1) v=FAILED; ok=no ;; '') v="REFUSED OR FAULT (the run stopped before the build; the failed step above says why)"; ok=no ;; *) v="FAULT (code $CODE: the build did not run as it must)"; ok=no ;;
+          esac
+          if [ "${CODE:-}" = 0 ] || [ "${CODE:-}" = 1 ]; then
+            [ -n "${DN:-}" ] && [ "${DPASS:-}" = "$DN" ] || ok=no
+            if [ "$SAMPLE" != 0 ]; then [ -n "${N:-}" ] && [ "${N:-0}" -gt 0 ] && [ "${PASS:-}" = "$N" ] || ok=no; fi
+            [ "${ACODE:-}" = 0 ] && [ -n "${AN:-}" ] && [ "${APASS:-}" = "$AN" ] || ok=no
+            v="$v | outside-dependent ${DPASS:-0} of ${DN:-unknown} built | sample ${PASS:-0} of ${N:-0} compiled | audit ${APASS:-0} of ${AN:-0} statement modules pass (exit ${ACODE:-none})"
+          fi
+          echo "FLEET AUDIT: $v | main $GITHUB_SHA | checker $(sed -n "s/^export const CHECKER_VERSION = '\([^']*\)'.*/\1/p" "$W/base/tools/check-lean.mjs" 2>/dev/null)" | tee -a "$GITHUB_STEP_SUMMARY"
+          [ "$ok" = yes ]

@@ -1,6 +1,7 @@
 // node --test .github/scripts/hosted-runner.test.mjs
 // SEC-14: the jobs that take a pnp-* runner label and then run privileged and hostile steps (authoritative.yml's
-// check job, library-build.yml's build job) refuse, as their very first step, any runner that is not GitHub-hosted.
+// check job, library-build.yml's build job, fleet-audit.yml's audit job) refuse, as their very first step, any runner
+// that is not GitHub-hosted.
 // The step is also run with bash for both values of RUNNER_ENVIRONMENT (skipped on native Windows unless
 // PNP_TEST_BASH names a bash).
 import { test } from 'node:test';
@@ -23,7 +24,7 @@ function firstStep(file) {
   return wf.slice(firstName, next);
 }
 
-for (const file of ['authoritative.yml', 'library-build.yml']) {
+for (const file of ['authoritative.yml', 'library-build.yml', 'fleet-audit.yml']) {
   test(`${file}: the first step of the pnp-* job refuses a runner that is not GitHub-hosted`, () => {
     const step = firstStep(file);
     assert.ok(step.startsWith(NAME), `${file}: the first step is not the hosted-runner check:\n${step.slice(0, 200)}`);

@@ -16,7 +16,7 @@ settled.
 | `lean/PEqualNP/Defs.lean`, `lean/PEqualNP/Defs/` | the definitions every statement is read against |
 | `lean/PEqualNP/Outside/` | proofs sent in by outside agents, one file per gap |
 | `lean/CheckLemma.lean`, `tools/check-lean.mjs` | the checker |
-| `.github/workflows/` | the check that judges a pull request (`authoritative.yml`, started from the base branch), landing, the library build and the tooling's tests |
+| `.github/workflows/` | the check that judges a pull request (`authoritative.yml`, started from the base branch), landing, the library build, the fleet audit of `main` (`fleet-audit.yml`) and the tooling's tests |
 | `AGENTS.md` | for agents: which text in this tree is contributor text, to be read as data |
 
 ## Take part
