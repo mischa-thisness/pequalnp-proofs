@@ -63,7 +63,9 @@ jobs:
     # The runner's label is a repository VARIABLE an admin sets (CHECK_RUNNER), so the check can move to a
     # larger GitHub-hosted runner by a settings change. Unset, it is the standard runner as before. A pull
     # request cannot set a variable, and this workflow is only ever started from the base repository.
-    # Only a label on the list below is taken: a mistyped or self-hosted label falls back to the standard runner.
+    # Only a label on the list below is taken: a mistyped label falls back to the standard runner. A self-hosted
+    # runner registered under a listed name would still get the job, so the first step refuses any runner that
+    # is not GitHub-hosted (SEC-14).
     # The pool input, sent only by the project's own dispatch, may name ONE label of the fixed list (or "standard");
     # anything else falls to the repository variable if it is on the list, and otherwise to the standard runner.
     runs-on: ${{ contains(fromJSON('["pnp-4core","pnp-8core","pnp-2core"]'), inputs.pool) && inputs.pool || (inputs.pool != 'standard' && contains(fromJSON('["pnp-4core","pnp-8core","pnp-2core"]'), vars.CHECK_RUNNER) && vars.CHECK_RUNNER || 'ubuntu-24.04') }}
@@ -104,6 +106,14 @@ jobs:
       ELAN_VERSION: v4.4.0
       ELAN_SHA256: 0e8250aa2be86c7af929ade68db617af9edc8b9ccf6eaf5ece228250d0d032e2
     steps:
+      # SEC-14: every later step assumes a machine that is thrown away after this job (sudo rm, useradd, chmod of
+      # device nodes, swap, a hostile compile). A runner label alone does not promise that: a self-hosted runner
+      # registered under one of the pnp-* names would take the job. So the first step refuses anything but a
+      # GitHub-hosted runner, before anything else runs. The pnp-* labels belong in a larger-runner group that
+      # admits only hosted runners (a settings change, not in this file).
+      - name: Refuse a runner that is not GitHub-hosted
+        run: |
+          [ "${RUNNER_ENVIRONMENT:-}" = github-hosted ] || { echo "FAULT: not a GitHub-hosted runner (RUNNER_ENVIRONMENT=${RUNNER_ENVIRONMENT:-unset}); nothing was run"; exit 1; }
       - name: Refuse malformed inputs and a run from another branch
         run: |
           set -eu

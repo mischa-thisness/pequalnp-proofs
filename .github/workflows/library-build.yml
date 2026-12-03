@@ -55,7 +55,8 @@ concurrency:
 jobs:
   build:
     # As authoritative: the repository variable CHECK_RUNNER may name a larger hosted runner of the fixed list (a full-mode
-    # run builds the whole tree, so pnp-8core halves it); anything else is the standard runner.
+    # run builds the whole tree, so pnp-8core halves it); anything else is the standard runner. The first step refuses
+    # a runner that is not GitHub-hosted (SEC-14).
     runs-on: ${{ contains(fromJSON('["pnp-4core","pnp-8core","pnp-2core"]'), vars.CHECK_RUNNER) && vars.CHECK_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 360
     env:
@@ -77,6 +78,14 @@ jobs:
       SAMPLE_EACH_S: "1200"
       SAMPLE_CAP_S: "5400"
     steps:
+      # SEC-14: every later step assumes a machine that is thrown away after this job (sudo rm, useradd, chmod of
+      # device nodes, swap, a hostile compile). A runner label alone does not promise that: a self-hosted runner
+      # registered under one of the pnp-* names would take the job. So the first step refuses anything but a
+      # GitHub-hosted runner, before anything else runs. The pnp-* labels belong in a larger-runner group that
+      # admits only hosted runners (a settings change, not in this file).
+      - name: Refuse a runner that is not GitHub-hosted
+        run: |
+          [ "${RUNNER_ENVIRONMENT:-}" = github-hosted ] || { echo "FAULT: not a GitHub-hosted runner (RUNNER_ENVIRONMENT=${RUNNER_ENVIRONMENT:-unset}); nothing was run"; exit 1; }
       - name: Refuse malformed inputs and a run from another branch
         run: |
           set -eu
