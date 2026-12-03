@@ -3,7 +3,10 @@
 # nothing and lands nothing: it runs tools/test-all.sh (the node, Python and shell suites, offline, on local stubs)
 # and fails when a suite fails. A second job, checker, judges the fixtures of lean/CheckerSuite/ with the checker
 # itself (tools/check-lean.test.mjs), with the pinned Lean toolchain and the prebuilt Mathlib installed; it does that
-# only when the checker, its fixtures, the definitions root or the Lean pins changed, since it downloads Mathlib.
+# only when the checker, its fixtures, the definitions root or the Lean pins changed, since it downloads Mathlib. A
+# third job, defs, holds the definitions root to its append-only rule (.github/scripts/defs-gate.mjs): an existing
+# definitions file is never modified, deleted or renamed, lean/PEqualNP/Defs.lean only gains `import` lines, and an
+# added definitions file adds definitions only, unless .github/defs-exceptions.txt names those exact bytes.
 #
 # WHAT IT MAY TOUCH. It reads the repository and nothing else: contents: read, no secret, no variable, no environment,
 # no write of any kind. On a pull request from a fork it runs that fork's test code, as any test job does, with a
@@ -83,6 +86,34 @@ jobs:
           fi
           # --strict: with the locale installed nothing may be skipped here.
           bash tools/test-all.sh --strict $flag
+
+  defs:
+    # THE DEFINITIONS ROOT IS APPEND-ONLY (ENG-4). A definition fixes what every recorded statement that uses it means,
+    # so an edit of an existing one would change the meaning of landed results without any re-check. Compared with the
+    # base of the pull request, or with the commit main was at before this push; trees and the definitions files only.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Check out the tree, without the outside proofs
+        run: |
+          set -eu
+          git init -q .
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          git config remote.origin.promisor true
+          git sparse-checkout set --no-cone '/*' '!/lean/PEqualNP/Outside/*'
+          git fetch -q --no-tags --filter=blob:none --depth 1 origin "$GITHUB_SHA"
+          git checkout -q --detach FETCH_HEAD
+      - name: Refuse a change to an existing definition
+        env:
+          BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          set -eu
+          if [ -z "$BASE" ] || [ "$BASE" = 0000000000000000000000000000000000000000 ]; then
+            echo "no base commit to compare with (a new branch); nothing to check"; exit 0
+          fi
+          git fetch -q --no-tags --filter=blob:none --depth 1 origin "$BASE"
+          # The blobs it reads (the definitions files that changed) arrive on demand from the promisor remote.
+          node .github/scripts/defs-gate.mjs append-only "$BASE" HEAD
 
   checker:
     # The checker's own suite: every fixture of lean/CheckerSuite/ judged end to end by tools/check-lean.mjs, and the

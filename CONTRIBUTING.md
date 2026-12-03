@@ -118,6 +118,32 @@ A change to `lean/CheckLemma.lean` or `tools/check-lean.mjs` that changes what i
 comes with a fixture for it (a module under `lean/CheckerSuite/`, a row in the table, and an import in
 `lean/CheckerSuite.lean` when it compiles).
 
+### Changing the definitions root (maintainers)
+
+The definitions root (`lean/PEqualNP/Defs.lean` and `lean/PEqualNP/Defs/`) fixes what every posted statement and every
+recorded result means, so it grows by addition only. The `defs` job of the tests workflow runs
+
+    node .github/scripts/defs-gate.mjs append-only <base commit> HEAD
+
+and fails when an existing definitions file is modified, deleted or renamed, when `lean/PEqualNP/Defs.lean` changes
+by anything but added `import PEqualNP.Defs.<Name>` lines, or when an added definitions file fails the text rule
+above. Fixing a typo in a docstring is a change too: put the correction in a new file or in `notes/` instead.
+
+When an existing definition really must change, the exception is made in the open, in this order:
+
+1. Open one pull request with the change and, in the same pull request, one line in `.github/defs-exceptions.txt`:
+   the path, the git blob of the new bytes (`git hash-object <path>`, or `deleted`), and the reason with the
+   pull request number. The line covers only those bytes; any later edit is refused again.
+2. List every module whose imports reach the changed module, fleet and outside proofs alike:
+
+       node .github/scripts/defs-gate.mjs dependents lean PEqualNP.Defs.<Name>
+
+   and say in the pull request which recorded statements use the changed definition.
+3. Before merging, rebuild the whole tree on the changed root (library-build, mode full) and check every listed
+   outside proof again with the checker, not a sample; a result that no longer checks is withdrawn from the record.
+4. An owner approves (the file is under `/.github/` and the definitions root is in `.github/CODEOWNERS`). Lines of
+   `.github/defs-exceptions.txt` are never removed: it is the record of every change to an existing definition.
+
 ### The Lean pins and the prebuilt base (maintainers)
 
 `.github/base.lock` pins what the check runs trust before any proof is judged: the sha256 of the Lean toolchain

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // THE DEFINITIONS GATE. The definitions root (lean/PEqualNP/Defs.lean and lean/PEqualNP/Defs/) fixes what every posted
-// statement means, so an added definitions file may only add definitions:
+// statement means, so it changes by ADDITION only, and an added file may only add definitions:
 //
 //   node .github/scripts/defs-gate.mjs text <file.lean>...
 //     The text rule for a NEW definitions file (library-build.yml, full mode; tests.yml). Read with comments and string
@@ -10,9 +10,28 @@
 //     instance_reducible, irreducible or inline; no set_option, axiom, sorry, unsafe, extern, implemented_by, no
 //     command that runs code (initialize, run_cmd, #eval, any `#` command). Exit 0 when every file passes; otherwise
 //     exit 1 and one `REFUSED: <file>:<line>: <reason>` line per problem (at most 40).
-import { readFileSync } from 'node:fs';
+//
+//   node .github/scripts/defs-gate.mjs append-only <base commit> <head commit> [exceptions file]
+//     Run inside a git clone holding both commits (trees only are enough). Exit 1 with one REFUSED line per path when
+//     head modifies, deletes or renames a file under lean/PEqualNP/Defs/, or changes lean/PEqualNP/Defs.lean by
+//     anything but added `import PEqualNP.Defs.<Name>` lines, unless the exceptions file (default
+//     .github/defs-exceptions.txt, read from head) holds a line `<path> <blob of the path at head, or "deleted">
+//     <reason>` for exactly those bytes. Added files under Defs/ must pass the text rule. Exit 0 otherwise; the paths
+//     an exception let through are printed as `EXCEPTION <path> <blob>` lines, so the run log names them.
+//     The exception process is in CONTRIBUTING.md ("Changing the definitions root").
+//
+//   node .github/scripts/defs-gate.mjs dependents <lean dir> <module>...
+//     Every module under <lean dir>/PEqualNP (the fleet and the outside proofs) whose import closure reaches one of the
+//     named modules, read as text from the leading import lines, one per line, sorted. These are the modules an
+//     exception must rebuild and check again before it is merged.
+import { execFileSync } from 'node:child_process';
+import { readdirSync, readFileSync } from 'node:fs';
+import { join, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+export const DEFS_DIR = 'lean/PEqualNP/Defs/';
+export const DEFS_ROOT = 'lean/PEqualNP/Defs.lean';
+export const EXCEPTIONS = '.github/defs-exceptions.txt';
 const ALLOWED_CLASSES = new Set(['Decidable', 'DecidableEq', 'DecidablePred', 'DecidableRel']);
 const ALLOWED_ATTRS = new Set(['reducible', 'instance_reducible', 'irreducible', 'inline']);
 // Words a definitions file never needs: each changes how other text reads, adds an axiom, or runs code at compile time.
@@ -111,6 +130,94 @@ export function checkDefsText(text) {
   return problems;
 }
 
+// The change to the root file is allowed when every old line is still there, in order, and every added line is one
+// `import PEqualNP.Defs.<Name>` (the same rule as library-build.yml's full mode).
+export function onlyAddsImports(oldText, newText) {
+  const old = oldText.split('\n'); let i = 0;
+  for (const line of newText.split('\n')) {
+    if (i < old.length && line === old[i]) i++;
+    else if (!/^import PEqualNP\.Defs\.[A-Za-z0-9_]+$/.test(line)) return false;
+  }
+  return i === old.length;
+}
+
+export function parseExceptions(text) {
+  const allowed = new Map();
+  for (const raw of text.split('\n')) {
+    const line = raw.trim(); if (!line || line.startsWith('#')) continue;
+    const m = /^(\S+)\s+([0-9a-f]{40}|deleted)\s+\S/.exec(line);
+    if (!m) throw new Error(`malformed exception line (want: <path> <blob|deleted> <reason>): ${line.slice(0, 200)}`);
+    allowed.set(`${m[1]} ${m[2]}`, true);
+  }
+  return allowed;
+}
+
+const runGit = (...a) => execFileSync('git', a, { encoding: 'utf8', maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'pipe'] });
+
+export function appendOnly(base, head, exceptionsPath = EXCEPTIONS, git = runGit) {
+  const refused = []; const excepted = [];
+  let exceptions = new Map();
+  let text = '';
+  try { text = git('show', `${head}:${exceptionsPath}`); } catch { /* no exceptions file: no exception */ }
+  exceptions = parseExceptions(text);
+  const out = git('diff', '--no-renames', '--name-status', '-z', base, head, '--', DEFS_ROOT, DEFS_DIR).split('\0');
+  const blobAt = (p) => git('rev-parse', `${head}:${p}`).trim();
+  for (let k = 0; k + 1 < out.length; k += 2) {
+    const status = out[k]; const path = out[k + 1];
+    if (status === 'A') {
+      if (path.startsWith(DEFS_DIR)) {
+        for (const p of checkDefsText(git('show', `${head}:${path}`))) refused.push(`${path}:${p.line}: ${p.msg}`);
+      }
+      continue;
+    }
+    if (status === 'M' && path === DEFS_ROOT && onlyAddsImports(git('show', `${base}:${path}`), git('show', `${head}:${path}`))) continue;
+    const blob = status === 'D' ? 'deleted' : blobAt(path);
+    if (exceptions.has(`${path} ${blob}`)) { excepted.push(`${path} ${blob}`); continue; }
+    const what = status === 'D' ? 'deleted' : status === 'M' ? 'modified' : `changed (${status})`;
+    refused.push(`${path}: ${what}; the definitions root changes by addition only (an exception needs the line "${path} ${blob} <reason>" in ${exceptionsPath}, see CONTRIBUTING.md)`);
+  }
+  return { refused, excepted };
+}
+
+// The leading import lines of a Lean file (blank lines and comments between them skipped).
+// Only the head of the file is read (doubled until the header ends inside it), and each name is copied, so that walking
+// 40,000 files keeps no file's text alive.
+export function leadingImports(text) {
+  for (let len = 65536; ; len *= 2) {
+    const mods = []; let ended = false;
+    for (const line of strip(text.slice(0, len)).split('\n')) {
+      const t = line.trim(); if (!t) continue;
+      const m = /^import\s+(.+)$/.exec(t); if (!m) { ended = true; break; }
+      for (const x of m[1].trim().split(/\s+/)) mods.push([...x].join(''));
+    }
+    if (ended || len >= text.length) return mods;
+  }
+}
+
+export function dependents(leanDir, targets) {
+  const imports = new Map();
+  const walk = (dir) => {
+    for (const e of readdirSync(dir, { withFileTypes: true })) {
+      const p = join(dir, e.name);
+      if (e.isDirectory()) walk(p);
+      else if (e.isFile() && e.name.endsWith('.lean')) {
+        const mod = relative(leanDir, p).slice(0, -'.lean'.length).split(sep).join('.');
+        imports.set(mod, leadingImports(readFileSync(p, 'utf8')));
+      }
+    }
+  };
+  walk(join(leanDir, 'PEqualNP'));
+  const hit = new Set(targets); const memo = new Map();
+  // Depth first, each module once; a module on the current path (an import cycle, which Lean refuses) counts as not reaching.
+  const reaches = (mod) => {
+    if (memo.has(mod)) return memo.get(mod);
+    memo.set(mod, false);
+    const r = (imports.get(mod) ?? []).some((m) => hit.has(m) || reaches(m));
+    memo.set(mod, r); return r;
+  };
+  return [...imports.keys()].filter((m) => !hit.has(m) && reaches(m)).sort();
+}
+
 function main(argv) {
   const [mode, ...rest] = argv;
   const report = (lines) => {
@@ -123,7 +230,16 @@ function main(argv) {
     for (const f of rest) for (const p of checkDefsText(readFileSync(f, 'utf8'))) lines.push(`${f}:${p.line}: ${p.msg}`);
     return report(lines);
   }
-  console.error('usage: defs-gate.mjs text <file.lean>...');
+  if (mode === 'append-only' && (rest.length === 2 || rest.length === 3)) {
+    const { refused, excepted } = appendOnly(rest[0], rest[1], rest[2]);
+    for (const e of excepted) console.log(`EXCEPTION ${e}`);
+    return report(refused);
+  }
+  if (mode === 'dependents' && rest.length >= 2) {
+    for (const m of dependents(rest[0], rest.slice(1))) console.log(m);
+    return 0;
+  }
+  console.error('usage: defs-gate.mjs text <file.lean>... | append-only <base> <head> [exceptions file] | dependents <lean dir> <module>...');
   return 2;
 }
 

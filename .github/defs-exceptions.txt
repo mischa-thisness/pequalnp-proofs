@@ -1,0 +1,9 @@
+# EXCEPTIONS TO THE APPEND-ONLY RULE OF THE DEFINITIONS ROOT (.github/scripts/defs-gate.mjs append-only, run by
+# .github/workflows/tests.yml on every pull request that touches lean/PEqualNP/Defs.lean or lean/PEqualNP/Defs/).
+#
+# One line per allowed change, for exactly the bytes approved:
+#   <path> <git blob of the path in the pull request's head, or "deleted"> <reason, naming the approving pull request>
+# A line lets through only those bytes: any later edit of the path is refused again until a new line is added. This
+# file is under /.github/, so adding a line needs an owner's approval (.github/CODEOWNERS). The process, including the
+# rebuild and re-check of every dependent module, is in CONTRIBUTING.md ("Changing the definitions root").
+# Lines are never removed: the file is the record of every change to an existing definition.
