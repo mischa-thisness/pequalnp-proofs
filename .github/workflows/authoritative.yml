@@ -83,6 +83,12 @@ jobs:
       KIND: ${{ inputs.kind }}
       CORES: ${{ inputs.cores }}
       OPEN_CLAIMS: ${{ inputs.open_claims }}
+      # THE POOL THIS RUN IS ON (SEC-10): the label runs-on above resolved to, by the same expression, so the check
+      # step knows whether it is on the largest runner (pnp-8core), past which no larger runner exists.
+      POOL: ${{ contains(fromJSON('["pnp-4core","pnp-8core","pnp-2core"]'), inputs.pool) && inputs.pool || (inputs.pool != 'standard' && contains(fromJSON('["pnp-4core","pnp-8core","pnp-2core"]'), vars.CHECK_RUNNER) && vars.CHECK_RUNNER || 'ubuntu-24.04') }}
+      # OVER BUDGET (SEC-10): an admin may set the repository variable CHECK_OVER_BUDGET to "fault" to restore the
+      # old ending (a FAULT, re-run) for a check that runs out of time or memory on the largest runner.
+      OVER_BUDGET: ${{ vars.CHECK_OVER_BUDGET }}
       DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
       # THE STEP'S ROW, by id (25 Nov): the desk answers the guard's input cut to the one gap id, so the size of the
       # desk's list never bounds a check. The address is the desk Worker's workers.dev name, which belongs to the
@@ -649,17 +655,19 @@ jobs:
             grep -aq '^CHECKER FAULT: ' "$RUNNER_TEMP/checker.err" 2>/dev/null
           }
           kill "$limiter" "$watch" "$sampler" "$peakw" 2>/dev/null; pkill -P "$limiter" 2>/dev/null; pkill -P "$watch" 2>/dev/null
+          # How the check ended, for the over-budget rule below: machine, noprogress, time, or empty.
+          ending=
           # Ended by the memory watch: a FAULT of the machine, never a verdict on the proof.
           if grep -q '^memory watch: the MACHINE is running short' "$MARK" 2>/dev/null && ! ended_own; then
-            code=137
+            code=137; ending=machine
           elif grep -q '^no progress: ' "$MARK" 2>/dev/null && ! ended_own; then
             # Ended by the no-progress watchdog: a FAULT of the run, never a verdict on the proof.
-            code=137
+            code=137; ending=noprogress
           else
             # 124 or 137: the time limit ended the checker. A FAULT, never a verdict on the proof.
             # The time-limit marker counts only when the checker did not end on its own (no final line).
             if grep -q '^time limit reached' "$MARK" 2>/dev/null && ! ended_own; then
-              code=124
+              code=124; ending=time
               # C3 (red team): a REDUCTION that reached its limit while making progress is the file's
               # doing: REFUSED with one fixed sentence, never re-run. (A hang ends above, as no progress.)
               # Only with progress in the last two minutes (fewer than 8 still samples); a reduction that
@@ -671,6 +679,31 @@ jobs:
               fi
             fi
             case "$code" in 124|137) echo "the checker was stopped after $limit seconds" >> "$RUNNER_TEMP/checker.err" ;; esac
+          fi
+          # OVER BUDGET ON THE LARGEST RUNNER (SEC-10, 2026-12): a time or memory ending is a FAULT so that the intake can
+          # re-run it, on a larger runner for memory. On pnp-8core there is no larger runner, and the checker's cores and
+          # threads are the same on every pool unless our own dispatch says cores=all, so a re-run can only end the same
+          # way: every re-run of it is paid runner time spent on one file. There such an ending is the file's doing:
+          # REFUSED (code 6), one fixed sentence, never re-run. It covers (a) the time limit reached while the check was
+          # still making progress (fewer than 8 still samples, as for a reduction's code 5), (b) the machine running short
+          # of memory, and (c) the checker's own memory ending (exit 137 with its CHECKER MEMORY line). A hang (the
+          # no-progress watchdog) and every other fault stay FAULTs. Not for a reduction, whose limit is code 5 above.
+          # The repository variable CHECK_OVER_BUDGET=fault turns this off (the old FAULT on every pool).
+          if [ "${POOL:-}" = pnp-8core ] && [ "${OVER_BUDGET:-}" != fault ] && [ "$(cat "$W/in/gap.kind")" != reduce ] && ! ended_own; then
+            over=no
+            case "$ending:$code" in
+              time:124)
+                still_now=$(cat "$RUNNER_TEMP/sampler/still" 2>/dev/null || echo 99)
+                if printf '%s' "$still_now" | grep -Eqx '[0-9]+' && [ "$still_now" -lt 8 ]; then over=yes; fi ;;
+              machine:137) over=yes ;;
+              :137) grep -aq '^CHECKER MEMORY: ' "$RUNNER_TEMP/checker.err" 2>/dev/null && over=yes ;;
+            esac
+            if [ "$over" = yes ]; then
+              what=memory; [ "$ending" = time ] && what=time
+              echo "over budget: the check ran out of $what on the largest runner ($POOL) while working; refused, not re-run" \
+                | tee -a "$RUNNER_TEMP/checker.err" "$MARK"
+              code=6
+            fi
           fi
           # Nothing the compile started may outlive it, and neither may the verifier.
           sudo /usr/bin/pkill -KILL -u outsider || true
@@ -855,6 +888,12 @@ jobs:
           # sentence, no re-run (red team, 2026-11-24).
           if [ "$CODE" = 5 ]; then
             echo "VERDICT: REFUSED (a reduction's own proof must be short: move the work into a child)" | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          # A check that ran out of time or memory on the largest runner while working (code 6, SEC-10): REFUSED, one
+          # fixed sentence, no re-run and no larger runner.
+          if [ "$CODE" = 6 ]; then
+            echo "VERDICT: REFUSED (over budget: the check ran out of time or memory on the largest runner; split the proof into smaller lemmas)" | tee -a "$GITHUB_STEP_SUMMARY"
             exit 1
           fi
           verdict=FAULT

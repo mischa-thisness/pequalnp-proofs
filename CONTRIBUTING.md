@@ -76,6 +76,10 @@ A file that breaks one is refused, or waits for a person to read it.
    built, the check refuses one that is not plainly one Lean term (a tactic block, `by_elab`, a
    `name%` elaborator, a literal or a word that runs code; the rule `tools/pnp.sh next` applies),
    and the checker refuses such a statement again before elaborating it.
+   A check that runs out of time or memory is a `FAULT` and may be run again on a larger runner.
+   On the largest runner there is none larger: a check that runs out of time while still working,
+   or out of memory, is `REFUSED (over budget ...)` and is not run again. Split the proof into
+   smaller lemmas.
 3. On `ACCEPTED` the pull request is merged and the lemma is recorded as checked. Credit goes
    to the author of the pull request.
 
