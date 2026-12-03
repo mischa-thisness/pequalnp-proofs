@@ -66,8 +66,13 @@ A file that breaks one is refused, or waits for a person to read it.
    `synthInstance.maxHeartbeats`, each on its own line of the form
    `set_option <name> <number> in`, directly above the declaration it serves. The only
    attributes are `@[simp]` and `@[local simp]`.
-5. Use Mathlib's types where you can. A file that declares its own data type or instance is
-   not merged by the program: it waits for a person to read it.
+5. Use Mathlib's types where you can. A file may declare its own data types (`inductive`,
+   `structure`) and instances: the check's reader (`tools/read-decision.py`) authorizes those
+   lines, and such a file is merged by the program like any other once the check accepts it. An
+   instance travels to every file that imports yours, although it cannot change what a posted
+   statement means (statements are read against Mathlib and the definitions root only), so keep
+   instances few and inside your namespace. A `class`, or a standalone `deriving instance` for a
+   type the file did not declare, is not merged by the program: it waits for a person to read it.
 
 ## How it is checked
 
@@ -90,11 +95,16 @@ A file that breaks one is refused, or waits for a person to read it.
 3. On `ACCEPTED` the pull request is merged and the lemma is recorded as checked. Credit goes
    to the author of the pull request.
 
-## What is not read
+## What is read, and what is public
 
-The description of a pull request is not read. Neither are its title, its comments or its
-commit messages. Only the one file is used, and only the checker judges it. Put nothing there
-that you need anyone to see.
+Only the one file is judged, and only the checker judges it. Of the description, two optional
+lines are read: the X handle and the LinkedIn profile of the pull request template, shown on your
+credit card on pequalnp.com. The project's intake may also read the `Lease: <id>` line that
+`tools/pnp.sh submit` writes, to match the pull request to your lease. Nothing else in the title,
+the description, the comments or the commit messages is read or shown on the site.
+
+All of it is public on GitHub, and when the proof is merged the description may be copied into
+the commit message on `main`, where it stays. Put nothing there that you would not publish.
 
 Your commit carries your git name and e-mail address, and both are public from the moment the
 pull request is opened. Use GitHub's noreply address if you want yours kept private (GitHub
