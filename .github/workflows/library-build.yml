@@ -4,8 +4,10 @@
 # commit and each file's blob id). BUILT means these bytes compiled, never that they are approved: the read by hash
 # and the head read stay the judgment on content.
 #
-#   mode empty   ADDED Lean files under lean/PEqualNP/Library/ (one folder level at most). A modified file is refused
-#                (seat-redteam-1, F1: its dependents would not be rebuilt). The new files compile as the locked account.
+#   mode empty   ADDED Lean files of the fleet: under any program folder of lean/PEqualNP/ but Defs and Outside
+#                (Library, MetaComplexity, Gct, ...), at most four levels below it, so nested helpers too (COR-5). A
+#                modified file is refused (seat-redteam-1, F1: its dependents would not be rebuilt; fleet-audit.yml
+#                rebuilds and audits all of main after it lands). The new files compile as the locked account.
 #   mode full    THE DEFINITIONS ROOT: ADDED Lean files directly under lean/PEqualNP/Defs/, and a change to
 #                lean/PEqualNP/Defs.lean that only ADDS lines `import PEqualNP.Defs.<Name>`. Each added file must pass
 #                the text rule of .github/scripts/defs-gate.mjs (definitions only: no instance but the Decidable
@@ -40,7 +42,7 @@ on:
         required: true
         type: string
       mode:
-        description: Leave empty for added library files; full for a definitions-root change (the whole tree is built and a sample of outside proofs compiled again)
+        description: Leave empty for added fleet files (any program folder but Defs and Outside); full for a definitions-root change (the whole tree is built and a sample of outside proofs compiled again)
         required: false
         type: string
 
@@ -70,7 +72,7 @@ jobs:
       ELAN_SHA256: 0e8250aa2be86c7af929ade68db617af9edc8b9ccf6eaf5ece228250d0d032e2
       MAX_FILES: "5"
       # The paths each mode takes (jq regular expressions; the test reads these two lines).
-      LIB_PATH: '^lean/PEqualNP/Library/[A-Za-z0-9_]+(/[A-Za-z0-9_]+)?\.lean$'
+      LIB_PATH: '^lean/PEqualNP/(?!(Defs|Outside)/)[A-Za-z0-9_]+(/[A-Za-z0-9_]+){1,4}\.lean$'
       DEFS_PATH: '^lean/PEqualNP/Defs/[A-Za-z0-9_]+\.lean$'
       # The sample of full mode: the last SAMPLE outside files landed on the base, each under the checker's own time
       # limit (authoritative: 20 minutes for a proof file), all of them under SAMPLE_CAP_S.
@@ -115,7 +117,7 @@ jobs:
           head=$(jq -r '.head.sha // ""' "$W/api/pr.json"); base=$(jq -r '.base.sha // ""' "$W/api/pr.json")
           printf '%s %s' "$head" "$base" | grep -Eqx '[0-9a-f]{40} [0-9a-f]{40}' || { echo "REFUSED: the pull request has no head or base commit"; exit 1; }
           # THE FILES: 1 to MAX_FILES, all of them listed (changed_files agrees), no rename, each of this mode:
-          #   empty: ADDED under the library (LIB_PATH);
+          #   empty: ADDED under a program folder of the fleet (LIB_PATH);
           #   full:  ADDED directly under the definitions folder (DEFS_PATH), or lean/PEqualNP/Defs.lean MODIFIED
           #          (and then only by added import lines, checked on its bytes below).
           n=$(jq 'length' "$W/api/files.json")
@@ -125,7 +127,7 @@ jobs:
             [ -z "$bad" ] || { echo "REFUSED: in full mode every changed file is an added file directly under lean/PEqualNP/Defs/ ending in .lean, or lean/PEqualNP/Defs.lean modified; not: $(printf '%s' "$bad" | tr '\n' ' ')"; exit 1; }
           else
             bad=$(jq -r '.[] | select((.status != "added") or (.previous_filename != null) or ((.filename | test(env.LIB_PATH)) | not)) | .filename' "$W/api/files.json" | head -n 3 | tr -cd 'A-Za-z0-9_./\n-')
-            [ -z "$bad" ] || { echo "REFUSED: every changed file must be ADDED under lean/PEqualNP/Library/ and end in .lean (a modified file is refused: its dependents would not be rebuilt); not: $(printf '%s' "$bad" | tr '\n' ' ')"; exit 1; }
+            [ -z "$bad" ] || { echo "REFUSED: every changed file must be ADDED under a program folder of lean/PEqualNP/ other than Defs and Outside, at most four levels deep, and end in .lean (a modified file is refused: its dependents would not be rebuilt); not: $(printf '%s' "$bad" | tr '\n' ' ')"; exit 1; }
           fi
           # Each path in the head's own tree: a plain file (mode 100644, never a link or an executable), at most 512 KiB.
           # Read with plain git from a blobless depth-1 fetch of the head (PERF-1, 2026-12), one path at a time, never the

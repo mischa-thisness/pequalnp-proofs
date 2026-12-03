@@ -158,8 +158,12 @@ test('library-build.yml: hand start only, read-only, no action, no secret, the s
   assert.match(library, /sh "\$W\/base\/\.github\/scripts\/install-elan\.sh" "\$ELAN_VERSION" "\$ELAN_SHA256" "\$ELAN_HOME" "\$\(cat "\$W\/base\/lean\/lean-toolchain"\)" "\$W\/base\/\.github\/base\.lock"/);
   // An empty mode takes ADDED library files only: a Defs path, the root, an outside path or a workflow never match.
   const re = (k) => new RegExp(library.match(new RegExp(`^\\s+${k}: '(.+)'$`, 'm'))[1]);
-  for (const p of ['lean/PEqualNP/Library/X.lean', 'lean/PEqualNP/Library/Sub/X.lean']) assert.ok(re('LIB_PATH').test(p), p);
-  for (const p of ['lean/PEqualNP/Defs/X.lean', 'lean/PEqualNP/Defs.lean', 'lean/PEqualNP/Outside/L_x_1.lean', '.github/workflows/x.yml', 'lean/lakefile.toml', 'lean/PEqualNP/Library/a/b/X.lean']) assert.ok(!re('LIB_PATH').test(p), p);
+  // COR-5: every program folder of the fleet, and helpers nested up to four levels below it.
+  for (const p of ['lean/PEqualNP/Library/X.lean', 'lean/PEqualNP/Library/Sub/X.lean', 'lean/PEqualNP/Library/a/b/X.lean',
+    'lean/PEqualNP/MetaComplexity/Helpers/FullBorder.lean', 'lean/PEqualNP/Gct/Helpers/Rung/LemmaE.lean', 'lean/PEqualNP/Search/L002Refutation.lean']) assert.ok(re('LIB_PATH').test(p), p);
+  for (const p of ['lean/PEqualNP/Defs/X.lean', 'lean/PEqualNP/Defs/a/X.lean', 'lean/PEqualNP/Defs.lean', 'lean/PEqualNP/Outside/L_x_1.lean',
+    'lean/PEqualNP/Outside/a/X.lean', 'lean/PEqualNP/X.lean', 'lean/PEqualNP.lean', '.github/workflows/x.yml', 'lean/lakefile.toml',
+    'lean/PEqualNP/Library/a/b/c/d/X.lean', 'lean/PEqualNP/Library/a-b.lean', 'lean/PEqualNP/Library/../Defs/X.lean']) assert.ok(!re('LIB_PATH').test(p), p);
   assert.ok(re('DEFS_PATH').test('lean/PEqualNP/Defs/X.lean') && !re('DEFS_PATH').test('lean/PEqualNP/Defs/a/X.lean') && !re('DEFS_PATH').test('lean/PEqualNP/Library/X.lean'));
   assert.match(library, /select\(\(\.status != "added"\) or \(\.previous_filename != null\) or \(\(\.filename \| test\(env\.LIB_PATH\)\) \| not\)\)/, 'the empty mode refuses all but an added library file');
   // The association rule, run as the workflow runs it: OWNER, MEMBER and COLLABORATOR pass; an outside author does not.
