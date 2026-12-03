@@ -22,7 +22,7 @@
 //   metadata node, or more than 2000 printed characters is refused (reduce-child); one that contains
 //   S as a subterm or that `decide` evaluates to false is refused (reduce-waste); so are children of
 //   which one is the negation of another, and a proof that reaches S only through absurd or False.elim
-//   on the children (reduce-waste, SEC-4).
+//   on the children alone, not on S's own hypotheses (reduce-waste, SEC-4).
 // On acceptance it prints, before the last line, one line recorded with the result:
 //   MANIFEST {"rests_on":[{"module","sha256"}...],"defs":[{"module","sha256"}...]}
 // the source hash of every project module the theorem rests on and of every module of the
@@ -57,7 +57,7 @@ import { counterRose, diedOfMemory, oomKills } from './check-lean-memory.mjs';
 // THE VERSION, printed first on stdout (`CHECKER check-lean <n>`) and recorded with every verdict (authoritative.yml).
 // Any change to this file or to lean/CheckLemma.lean bumps it and appends one line to tools/checker-versions.txt
 // (tools/checker-version.test.mjs fails until both are done).
-export const CHECKER_VERSION = 'check-lean 9';   // prints its version; the check run records version, base, toolchain and Mathlib
+export const CHECKER_VERSION = 'check-lean 10';   // prints its version; the check run records version, base, toolchain and Mathlib
 const DEFS_ROOT = 'PEqualNP.Defs';
 const CHECKER_LEAN_DIR = join(dirname(dirname(fileURLToPath(import.meta.url))), 'lean');
 const LEAN_DIR = process.env.PEQUALNP_REPO_ROOT ? join(process.env.PEQUALNP_REPO_ROOT, 'lean') : CHECKER_LEAN_DIR;

@@ -14,7 +14,7 @@ import unittest
 TOOLS = Path(__file__).resolve().parent
 DECISION = TOOLS / 'read-decision.py'
 SHADOW = TOOLS / 'read-col0-shadow.py'
-JUDGE = '74885de4efc24f13a2f9145de87dcd486ca9cf91'
+JUDGE = '830f8eee047c87488f0d4f63d4eaad82456f9dff'
 STEM = 'L_balance_1'
 NAME = 'PEqualNP.Outside.' + STEM
 HEADER = f'theorem {NAME} (nₐ : Nat) : 0 - nₐ = 0 - nₐ :=\n'

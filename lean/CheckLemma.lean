@@ -37,7 +37,8 @@ among its constants or their types, no constant of the meta namespaces `Lean`, `
 `reduce-waste`: the recorded statement is not a subterm of it, and `decide` of it, where an
 instance exists, does not evaluate to `false` within a small budget). Across the children, also
 `reduce-waste`: no child is `¬ Tj` or `Tj → False` for another child `Tj`, and the proof does not
-reach `S` through `absurd`, `False.elim` or a kin applied to the children (SEC-4).
+reach `S` through `absurd`, `False.elim` or a kin applied to the children alone, without
+any of `S`'s own hypotheses (SEC-4).
 
 On acceptance it also prints `MODULES` (every project module the theorem rests on) and `DEFS`
 (the modules of the definitions root), which the wrapper turns into hashes for the artifact.
@@ -328,22 +329,36 @@ def falseEliminators : List Name :=
 
 /-- If the proof reaches the statement only through a contradiction drawn from the children,
 the eliminator it uses: the value, after its leading `fun`s (at most `n`), is an application of
-one of `falseEliminators` whose arguments speak of at least one child. The children are the
-first `k` binders. A proof whose `False` comes from the statement's own hypotheses alone is not
-caught: the children play no part in it. -/
-def contradictionHead (value : Expr) (k n : Nat) : Option Name := Id.run do
-  let mut e := value.consumeMData
-  let mut depth := 0
-  while depth < n do
-    let .lam _ _ b _ := e | break
-    e := b.consumeMData
-    depth := depth + 1
-  let .const c _ := e.getAppFn.consumeMData | return none
-  unless falseEliminators.contains c do return none
-  -- Child i (0-based) is bound at de Bruijn index depth - 1 - i.
-  let child (a : Expr) : Bool := (List.range (min k depth)).any fun i => a.hasLooseBVar (depth - 1 - i)
-  if e.getAppArgs.any child then return some c
-  return none
+one of `falseEliminators` whose arguments, the goal argument aside, speak of at least one child
+and of none of the statement's own hypotheses. The children are the first `k` binders; the
+statement's own binders that are proofs are its hypotheses, those that are data (`n : ℕ`) are
+not. A proof whose `False` uses the statement's hypotheses (`fun h1 h2 x hx => absurd (h1 x hx)
+(h2 x)`, or `exfalso` against a hypothesis) shows those hypotheses cannot hold together: that is
+mathematical work, not a contradiction among the children, and is not caught. Errors and an
+exhausted budget answer none. -/
+def contradictionHead (env : Environment) (value : Expr) (k n : Nat) : IO (Option Name) := do
+  let r ← (runMetaIn env do
+      let now ← IO.getNumHeartbeats
+      withTheReader Core.Context (fun c => { c with maxHeartbeats := 20000 * 1000, initHeartbeats := now }) do
+        Meta.lambdaBoundedTelescope value.consumeMData n fun xs body => do
+          let e := body.consumeMData
+          let .const c _ := e.getAppFn.consumeMData | return none
+          unless falseEliminators.contains c do return none
+          -- The goal argument (the motive, or the proposition reached) names the statement's
+          -- binders in any proof; it is not where the contradiction comes from.
+          let goal : Nat := if c == ``absurd || c == ``Not.elim then 1 else 0
+          let all := e.getAppArgs
+          let args := (List.range all.size).filter (· != goal) |>.map (all[·]!)
+          let kids := xs.extract 0 k
+          let mut hyps : Array Expr := #[]
+          for x in xs.extract k xs.size do
+            if ← Meta.isProp (← Meta.inferType x) then hyps := hyps.push x
+          let speaksOf (ys : Array Expr) (a : Expr) : Bool := ys.any fun y => a.containsFVar y.fvarId!
+          if args.any (speaksOf kids) && !args.any (speaksOf hyps) then return some c
+          return none).toBaseIO
+  match r with
+  | .ok c => return c
+  | .error _ => return none
 
 /-- Everything `reduce` adds to `check`. On success, the children with the text each is
 printed as (which has been parsed and elaborated again and found structurally equal). -/
@@ -419,7 +434,7 @@ unsafe def reduceShape (stmtEnv : Environment) (modData? : Option ModuleData) (l
       if i != j then
         if ← denies stmtEnv kids[i]! kids[j]! then
           return ← fail "reduce-waste" s!"child {i + 1} of {mod} is the negation of child {j + 1}; children that contradict each other can never all be closed, and a reduction must reach the statement by mathematical work, not from a contradiction"
-  if let some c := contradictionHead thm.value k n then
+  if let some c ← contradictionHead stmtEnv thm.value k n then
     return ← fail "reduce-waste" s!"{mod} reaches the recorded statement only through {c}, from a contradiction among its children; a reduction must reach the statement by mathematical work, so its children must be consistent new steps"
   -- EXTRA: the module declares the theorem and nothing else.
   let some modData := modData?

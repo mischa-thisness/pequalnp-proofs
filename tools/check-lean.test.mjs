@@ -33,6 +33,7 @@ const FIXTURES = [
   ['Reduce', 'reduce', S, 'ACCEPTED'],
   ['ReduceAnonymous', 'reduce', S, 'ACCEPTED'],
   ['ReduceMatch', 'reduce', S, 'ACCEPTED'],
+  ['ReduceHypothesisAbsurd', 'reduce', '∀ n : Nat, n < 0 → n = 5', 'ACCEPTED'],
   ['DoesNotCompile', 'check', '2 + 2 = 4', 'does-not-compile'],
   ['Sorry', 'check', '2 + 2 = 4', 'sorry'],
   ['Axiom', 'check', '2 + 2 = 5', 'axiom'],
@@ -66,6 +67,7 @@ const CHILDREN = {
   Reduce: ['∀ (x1 : ℕ), (0 : ℕ) + x1 = x1', '∀ (x1 x2 : ℕ), x1 + x2 = x2 + x1'],
   ReduceAnonymous: ['(∀ (x1 : ℕ), (0 : ℕ) + x1 = x1) ∧ ∀ (x1 : ℕ), x1 * (1 : ℕ) = x1', '∀ (x1 x2 : ℕ), x1 + x2 = x2 + x1'],
   ReduceMatch: ['∀ (x1 : ℕ), (0 : ℕ) + x1 = x1', '∀ (x1 x2 : ℕ), x1 + x2 = x2 + x1'],
+  ReduceHypothesisAbsurd: ['∀ (x1 : ℕ), (0 : ℕ) ≤ x1', '∀ (x1 x2 : ℕ), x1 ≤ x2 → ¬x2 < x1'],
 };
 
 const work = mkdtempSync(join(tmpdir(), 'check-lean-test-'));

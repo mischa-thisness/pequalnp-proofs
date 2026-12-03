@@ -17,6 +17,7 @@ import CheckerSuite.ReduceExtra
 import CheckerSuite.ReduceFakeMatcher
 import CheckerSuite.ReduceFalse
 import CheckerSuite.ReduceFive
+import CheckerSuite.ReduceHypothesisAbsurd
 import CheckerSuite.ReduceMatch
 import CheckerSuite.ReduceMeta
 import CheckerSuite.ReduceOne
