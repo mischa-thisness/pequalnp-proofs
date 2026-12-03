@@ -31,6 +31,8 @@ const FIXTURES = [
   ['SameTheorem', 'check', '∀ a b c : Nat, a / b / c = a / c / b', 'ACCEPTED'],
   ['EqLemma', 'check', '∀ m n : Nat, Nat.lcm m n = m * n / Nat.gcd m n', 'ACCEPTED'],
   ['Reduce', 'reduce', S, 'ACCEPTED'],
+  ['ReduceAnonymous', 'reduce', S, 'ACCEPTED'],
+  ['ReduceMatch', 'reduce', S, 'ACCEPTED'],
   ['DoesNotCompile', 'check', '2 + 2 = 4', 'does-not-compile'],
   ['Sorry', 'check', '2 + 2 = 4', 'sorry'],
   ['Axiom', 'check', '2 + 2 = 5', 'axiom'],
@@ -48,14 +50,19 @@ const FIXTURES = [
   ['ReduceMeta', 'reduce', S, 'reduce-child'],
   ['ReduceFalse', 'reduce', S, 'reduce-waste'],
   ['ReduceExtra', 'reduce', S, 'reduce-extra'],
+  ['ReduceFakeMatcher', 'reduce', S, 'reduce-extra'],
 ];
 // Modules of the suite that are imported by fixtures and never judged themselves.
 const HELPERS = ['Helper'];
 // Modules the root lean/CheckerSuite.lean leaves out, so `lake build CheckerSuite` succeeds.
 const BROKEN = ['DoesNotCompile'];
-// What each accepted fixture rests on, beyond itself; and the children `Reduce` must print.
+// What each accepted fixture rests on, beyond itself; and the children each accepted reduction must print.
 const RESTS_ON = { WithHelper: ['CheckerSuite.Helper'] };
-const CHILDREN = { Reduce: ['∀ (x1 : ℕ), (0 : ℕ) + x1 = x1', '∀ (x1 x2 : ℕ), x1 + x2 = x2 + x1'] };
+const CHILDREN = {
+  Reduce: ['∀ (x1 : ℕ), (0 : ℕ) + x1 = x1', '∀ (x1 x2 : ℕ), x1 + x2 = x2 + x1'],
+  ReduceAnonymous: ['(∀ (x1 : ℕ), (0 : ℕ) + x1 = x1) ∧ ∀ (x1 : ℕ), x1 * (1 : ℕ) = x1', '∀ (x1 x2 : ℕ), x1 + x2 = x2 + x1'],
+  ReduceMatch: ['∀ (x1 : ℕ), (0 : ℕ) + x1 = x1', '∀ (x1 x2 : ℕ), x1 + x2 = x2 + x1'],
+};
 
 const work = mkdtempSync(join(tmpdir(), 'check-lean-test-'));
 process.on('exit', () => rmSync(work, { recursive: true, force: true }));

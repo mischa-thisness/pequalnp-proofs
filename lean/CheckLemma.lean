@@ -29,7 +29,7 @@ result and decides four things:
 For `reduce` (the decomposition door, ships dark) it also decides, in `reduceShape`: the theorem
 is `T1 → ... → Tk → S`, 2 ≤ k ≤ 4 non-dependent arrows, the conclusion structurally the recorded
 statement, each child a closed proposition of the statement environment, distinct, not `S`, not
-`False`, and the module declares nothing but the theorem; each child is printed by Lean and read
+`False`, and the module declares nothing but the theorem (and what Lean writes for it, `generatedFor`); each child is printed by Lean and read
 back to the same term before its `CHILD` line is printed. Two screens on each child: TEXT (class
 `reduce-child`: no string or name literal, no text type such as `String`, `Char`, `Lean.Name`
 among its constants or their types, no constant of the meta namespaces `Lean`, `Std.Format`,
@@ -152,10 +152,22 @@ def runMetaIn (env : Environment) (x : MetaM α) : IO α := do
   let (a, _) ← (x.run' {} {}).toIO ctx { env }
   return a
 
+/-- The matchers a module declares, read from the entries its compiled file holds for Lean's
+matcher extension (`Meta.Match.Extension`). The judged module is never imported with its
+extensions loaded (that would run its `initialize` declarations), so `Meta.isMatcherCore` on an
+environment knows none of its matchers: the entries are read here, from the file's own data. -/
+unsafe def matchersOf (d : ModuleData) : NameSet := Id.run do
+  let mut s : NameSet := {}
+  for (ext, es) in d.entries do
+    if ext == Meta.Match.Extension.extension.name then
+      for e in (unsafeCast es : Array Meta.Match.Extension.Entry) do
+        s := s.insert e.name
+  return s
+
 /-- A constant of the judged module that Lean wrote for the theorem itself, not one its author
-declared: a matcher of a `match` in the proof (and its splitter and equations), or a theorem
-whose last name component is internal (an auxiliary lemma). `isMatcher` holds for the matchers
-the module declares. -/
+declared: a matcher of a `match`, a `fun ⟨..⟩` or an `intro ⟨..⟩` in the proof (and its
+splitter and equations), or a theorem whose last name component is internal (an auxiliary
+lemma). `isMatcher` holds for the matchers the module declares (`matchersOf`). -/
 def generatedFor (isMatcher : Name → Bool) (mod : Name) (c : ConstantInfo) : Bool :=
   mod.isPrefixOf c.name && c.name != mod &&
     (isMatcher c.name ||
@@ -310,10 +322,10 @@ unsafe def reduceShape (stmtEnv : Environment) (modData? : Option ModuleData) (l
   -- EXTRA: the module declares the theorem and nothing else.
   let some modData := modData?
     | return ← fail "reduce-extra" s!"{mod} is not among the imported modules"
+  let matchers := matchersOf modData
   let mut extra : Array Name := #[]
   for c in modData.constants do
-    -- Which of them are matchers is not read here yet: no matcher is recognised, as before.
-    unless c.name == mod || generatedFor (fun _ => false) mod c do extra := extra.push c.name
+    unless c.name == mod || generatedFor matchers.contains mod c do extra := extra.push c.name
   unless extra.isEmpty do
     return ← fail "reduce-extra" s!"{mod} declares more than its theorem: {extra.toList}. A reduction file holds the one theorem and nothing else"
   -- PRINT, then read back: the text the desk posts must mean exactly the child.

@@ -14,7 +14,8 @@
 //   For `reduce` (the decomposition door, ships dark): the theorem is T1 → ... → Tk → S with
 //   2 ≤ k ≤ 4 non-dependent arrows, S structurally the recorded statement, each Ti a closed
 //   proposition of the statement environment, distinct, not S, not False, and the file declares
-//   nothing but the theorem. The verifier prints one `CHILD <i> <text>` line per child (Lean's own
+//   nothing but the theorem (and what Lean writes for it: the matchers of a `match` or `fun ⟨..⟩`,
+//   auxiliary lemmas). The verifier prints one `CHILD <i> <text>` line per child (Lean's own
 //   printing, checked to read back to the same term); they are carried out unchanged.
 //   A child with a string or name literal, a text type (String, Char, Lean.Name, ...) among its
 //   constants, a constant of Lean's meta namespaces (Lean, Std.Format, IO, ...) under it, a
@@ -50,7 +51,7 @@ import { dirname, join, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { counterRose, diedOfMemory, oomKills } from './check-lean-memory.mjs';
 
-export const CHECKER_VERSION = 'check-lean 5';   // the verifier reads each compiled file once (the kernel check of the definitions root in a child process)
+export const CHECKER_VERSION = 'check-lean 6';   // reduce: matchers Lean writes for the theorem (match, fun ⟨..⟩) are read from the module's own data
 const DEFS_ROOT = 'PEqualNP.Defs';
 const CHECKER_LEAN_DIR = join(dirname(dirname(fileURLToPath(import.meta.url))), 'lean');
 const LEAN_DIR = process.env.PEQUALNP_REPO_ROOT ? join(process.env.PEQUALNP_REPO_ROOT, 'lean') : CHECKER_LEAN_DIR;

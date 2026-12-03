@@ -36,7 +36,7 @@ import contextlib, hashlib, importlib.util, io, json, os, re, sys
 
 VERSION = "rd-1"
 AUTHORIZED = ("comment-word", "continuation", "instance", "lookalike")
-TESTED_BLOB = "effa29a5c9939751b8d8a1104f2886abfcdca970"   # the instance rule's term 1 (auto-record-instclass.sh)
+TESTED_BLOB = "c86caf574bba762c0d098664b51b0db65cb9a79d"   # the instance rule's term 1 (auto-record-instclass.sh)
 MAX_SHAPES = 32
 MAX_COUNT = 100000
 
