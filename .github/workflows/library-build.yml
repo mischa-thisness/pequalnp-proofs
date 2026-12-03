@@ -7,7 +7,9 @@
 #   mode empty   ADDED Lean files under lean/PEqualNP/Library/ (one folder level at most). A modified file is refused
 #                (seat-redteam-1, F1: its dependents would not be rebuilt). The new files compile as the locked account.
 #   mode full    THE DEFINITIONS ROOT: ADDED Lean files directly under lean/PEqualNP/Defs/, and a change to
-#                lean/PEqualNP/Defs.lean that only ADDS lines `import PEqualNP.Defs.<Name>`. Then the WHOLE TREE is
+#                lean/PEqualNP/Defs.lean that only ADDS lines `import PEqualNP.Defs.<Name>`. Each added file must pass
+#                the text rule of .github/scripts/defs-gate.mjs (definitions only: no instance but the Decidable
+#                classes, no priority, notation, macro, attribute, set_option or axiom). Then the WHOLE TREE is
 #                compiled on the base plus those bytes, and the last 50 outside proofs landed on the base are compiled
 #                again against it. The run FAILS unless the tree builds and all of the sample compile. A first run on
 #                the probe pull request (one trivial definitions file, never merged) is the BASELINE: it prints whether
@@ -178,6 +180,14 @@ jobs:
           sys.exit(0 if i == len(old) else 1)
           PY
               continue
+            fi
+            # A NEW DEFINITIONS FILE ADDS DEFINITIONS ONLY (SEC-3): no instance but Decidable/DecidableEq/DecidablePred/
+            # DecidableRel, no priority, notation, macro, attribute (but `attribute [local instance]`), set_option, axiom
+            # or code run while it compiles (.github/scripts/defs-gate.mjs, the base's copy; a reason is one line and may name a class of the file).
+            if [ "$MODE" = full ]; then
+              g=$(node "$W/base/.github/scripts/defs-gate.mjs" text "$out") || {
+                printf '%s\n' "$g" | grep '^REFUSED: ' | sed "s|^REFUSED: $out:|REFUSED: $f:|" | head -n 41
+                echo "REFUSED: $f is a definitions file and may only add definitions (the lines above say what else it does)"; exit 1; }
             fi
             m=$(printf '%s' "${f#lean/}" | sed 's/\.lean$//' | tr / .); printf '%s\n' "$m" >> "$W/in/modules.txt"
           done < "$W/in/files.txt"

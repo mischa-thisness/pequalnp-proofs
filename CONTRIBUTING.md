@@ -84,9 +84,15 @@ that you need anyone to see.
 
 ## Changing the tooling
 
-Everything above is about proof files. A change to `tools/`, `.github/` or the checker is a different kind of
-pull request: it needs an approval from an owner named in `.github/CODEOWNERS`, and it must keep the test suites
-passing. One command runs all of them (Linux or macOS; on Windows use WSL2), offline, against local stubs:
+Everything above is about proof files. A change to `tools/`, `.github/`, the checker (`lean/CheckLemma.lean`), the
+definitions root (`lean/PEqualNP.lean`, `lean/PEqualNP/Defs.lean`, `lean/PEqualNP/Defs/`) or `README.md` is a different
+kind of pull request: it needs an approval from an owner named in `.github/CODEOWNERS`, and it must keep the test suites
+passing. A new definitions file may only add definitions: `.github/scripts/defs-gate.mjs` refuses an instance of any
+class but `Decidable`, `DecidableEq`, `DecidablePred` and `DecidableRel`, a priority, notation or other new syntax, an
+`attribute` command other than `attribute [local instance] <names>`, `set_option`, `axiom`,
+and commands that run code.
+
+One command runs all the test suites (Linux or macOS; on Windows use WSL2), offline, against local stubs:
 
     bash tools/test-all.sh --tooling-change
 
