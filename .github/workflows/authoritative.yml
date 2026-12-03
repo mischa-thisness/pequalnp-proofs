@@ -12,6 +12,9 @@
 # build runs with the folder of outside files moved out of the tree. CONSEQUENCE: a fleet module
 # that imports an outside proof can never be a listed import (the guard refuses it). A file that
 # builds on outside proofs imports the outside modules themselves, and the gap lists them.
+# The verifier then reads the compiled files that hostile compile wrote, so it is treated as exposed
+# too (SEC-2): it runs as a third account, pnpverify, with no sudo, no new privileges, no network and
+# a read-only tree, and writes only to the pipes the checker reads (lake-locked.sh env, locked-ns.sh).
 name: authoritative
 
 on:
@@ -419,7 +422,13 @@ jobs:
           printf '[safe]\n\tdirectory = *\n' > "$W/in/gitconfig"
           # The account the hostile compile runs as. It has no sudo and owns almost nothing.
           sudo useradd --system --create-home --shell /usr/sbin/nologin outsider
-          # Nothing under $W is writable by that account ...
+          # THE VERIFIER'S ACCOUNT (SEC-2, 2026-12): a third one, neither this run's (sudo, owner of the record
+          # files) nor `outsider`. The verifier parses the compiled files outsider wrote, so it runs as pnpverify,
+          # with no sudo, in its own read-only, network-less namespace (lake-locked.sh env). The statement it reads
+          # is copied for it into $W/verify, which this account owns and pnpverify can only read.
+          sudo useradd --system --create-home --shell /usr/sbin/nologin pnpverify
+          mkdir -m 755 "$W/verify"
+          # Nothing under $W is writable by those accounts ...
           chmod -R a+rX,go-w "$W"
           # ... except the output directories of its own module. It cannot create a file
           # anywhere else in the tree, so it cannot plant a setting, a package or a library.
@@ -445,7 +454,7 @@ jobs:
           fi
           echo "PNP_RW_DIRS=$W/base/lean/.lake/build/lib/lean/PEqualNP/Outside:$W/base/lean/.lake/build/ir/PEqualNP/Outside" >> "$GITHUB_ENV"
           mkdir -m 700 -p "$RUNNER_TEMP/builds"
-          PNP_TC_BIN="$TC_BIN" PNP_GITCONFIG="$W/in/gitconfig" PNP_BUILD_LOGS="$RUNNER_TEMP/builds" \
+          PNP_TC_BIN="$TC_BIN" PNP_GITCONFIG="$W/in/gitconfig" PNP_BUILD_LOGS="$RUNNER_TEMP/builds" PNP_VERIFY_USER=pnpverify \
             PNP_RW_DIRS="$W/base/lean/.lake/build/lib/lean/PEqualNP/Outside:$W/base/lean/.lake/build/ir/PEqualNP/Outside" \
             sh "$W/base/.github/scripts/lake-locked.sh" probe || { echo "FAULT: the namespace of the locked build could not be made ready on this runner"; exit 1; }
           # THE CHECKER'S NODE, a copy taken BEFORE any outside code runs, into a directory only this
@@ -508,10 +517,11 @@ jobs:
           # The same command the project's own records are made with:
           #   node tools/check-lean.mjs <lean file> <statement file> <check|refute|reduce>
           # (the kind is in/gap.kind, written by the guard from the desk's row and the run's input).
-          # The environment is emptied, so no credential of this run is in it. The checker and
-          # the verifier run as this run's account. Every build goes through lake-locked.sh and
-          # runs as `outsider` (see that file). The compile is another account than the checker,
-          # so it cannot signal it, read or write its memory, or write to its output files.
+          # The environment is emptied, so no credential of this run is in it. The checker runs
+          # as this run's account. Every build goes through lake-locked.sh and runs as `outsider`
+          # (see that file). The verifier, which reads what that build wrote, runs through it too,
+          # as `pnpverify` (SEC-2), and writes only to the checker's pipes. Neither is the checker's
+          # account, so neither can signal it, read or write its memory, or write to its output files.
           # The checker and everything it starts, the locked compile included, run inside one
           # memory limit below the machine's memory. What they need beyond it goes to swap,
           # instead of starving the runner itself, which loses the log and leaves the run hanging.
@@ -617,6 +627,7 @@ jobs:
           /usr/bin/taskset -c "0-$((ncpu - 1))" /usr/bin/env -i HOME="$HOME" LANG=C.UTF-8 PATH="$TC_BIN:$node_bin:/usr/bin:/bin" \
               PEQUALNP_REAL_LAKE="$W/base/.github/scripts/lake-locked.sh" PEQUALNP_HOME="$W/queue" \
               PNP_TC_BIN="$TC_BIN" PNP_GITCONFIG="$W/in/gitconfig" PNP_BUILD_LOGS="$RUNNER_TEMP/builds" PNP_RW_DIRS="$PNP_RW_DIRS" \
+              PNP_VERIFY_USER=pnpverify PNP_VERIFY_DIR="$W/verify" PNP_VERIFIER="$W/base/lean/.lake/build/bin/checklemma" \
               PNP_LEAN_THREADS="$nthr" \
             timeout -k 30 "$((limit + 60))" "$node_bin/node" "$W/base/tools/check-lean.mjs" "$W/base/$file" "$W/in/statement.txt" "$(cat "$W/in/gap.kind")" \
             > "$RUNNER_TEMP/checker.out" 2> "$RUNNER_TEMP/checker.err"
@@ -663,7 +674,7 @@ jobs:
           fi
           # Nothing the compile started may outlive it, and neither may the verifier.
           sudo /usr/bin/pkill -KILL -u outsider || true
-          pkill -KILL -f "$W/base/lean/.lake/build/bin/checklemma" || true
+          sudo /usr/bin/pkill -KILL -u pnpverify || true
           # A namespace that was not made ready (lake-locked.sh leaves nsfail): the build never ran as
           # it must. Our fault, never the proof's: a FAULT, whatever the checker said.
           if ls "$RUNNER_TEMP"/builds/*/nsfail >/dev/null 2>&1; then

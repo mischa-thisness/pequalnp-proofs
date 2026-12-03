@@ -2,6 +2,11 @@
 # The first process of the locked build's own namespaces (started by lake-locked.sh as root, through
 # sudo unshare). It makes the namespace safe, says so in the ready file, then becomes the build account
 # and runs the build. Fixed text; every value reaches it as a positional parameter.
+# The same namespace holds the VERIFIER (SEC-2, 2026-12): lake-locked.sh runs `lake env <verifier> ...`
+# here as a third account, pnpverify (neither the workflow's account nor `outsider`), with no writable
+# directory of the tree at all. The verifier parses the compiled files the hostile build wrote; one
+# crafted to take it over would hold an account with no sudo, no new privileges, no network, a
+# read-only tree and namespace-private tmpfs, and nothing outside to write to but the pipe its caller reads.
 #
 # WHY (red team, rehearsal 1 of the batch patch, 2026-11-24): on a stock hosted runner the build
 # account can WRITE about 473,000 existing paths by their file modes (/usr/local, the tool cache,
@@ -13,7 +18,8 @@
 # Then the namespace's own mount table is read: any other writable mount, or a mount that allows
 # device files other than /dev itself, and the build does not start.
 #
-#   locked-ns.sh <ready file> <toolchain bin> <threads> <git config> <writable dirs, colon-separated> <command...>
+#   locked-ns.sh <ready file> <toolchain bin> <threads> <git config> <writable dirs, colon-separated> <account> <command...>
+# The account is `outsider` (a build) or `pnpverify` (the verifier, whose list of writable dirs is empty).
 # The ready file (the caller's, in a directory only the caller's account can enter) gets one line,
 # "namespace ready", only after the check below passed; the caller treats anything else as our fault.
 # It arrives OPEN on descriptor 4, opened by the caller BEFORE the namespace was made (rehearsal 1: a
@@ -23,7 +29,11 @@
 # which lists /usr/local/bin ahead of /usr/bin.
 PATH=/usr/bin:/bin; export PATH
 set -eu
-tc=$2; threads=$3; gitcfg=$4; rwdirs=$5; shift 5
+tc=$2; threads=$3; gitcfg=$4; rwdirs=$5; acct=$6; shift 6
+case "$acct" in
+  (outsider|pnpverify) ;;
+  (*) echo "not an account of the locked steps" >&2; exit 98 ;;
+esac
 mount --make-rprivate /
 # 0. Our own /proc for our own process namespace, mounted by THIS script (red team, 2026-11-24: a proc
 #    mounted on top of the inherited one would leave the covered one writable and in the table). The
@@ -61,14 +71,14 @@ detached=$(( n0 - $(wc -l < /proc/self/mountinfo) ))
 #    world-writable INSIDE this namespace only, where the build account is the one account that runs.
 ours=" "
 top_id() { awk -v m="$1" '$5 == m { id = $1 } END { print id }' /proc/self/mountinfo; }
-TMPS="/tmp /var/tmp /dev/shm /run /var/crash /home/outsider"
+TMPS="/tmp /var/tmp /dev/shm /run /var/crash /home/$acct"
 for d in $TMPS; do
   if [ -d "$d" ]; then
     mount -n -t tmpfs -o size=256m,nosuid,nodev,mode=1777 pnp-tmp "$d"
     ours="$ours$(top_id "$d") "
   fi
 done
-chown outsider:outsider /home/outsider; chmod 0700 /home/outsider
+if [ -d "/home/$acct" ]; then chown "$acct:$acct" "/home/$acct"; chmod 0700 "/home/$acct"; fi
 #    and its own output directories, each bound onto itself and made writable again.
 IFS=:
 for d in $rwdirs; do
@@ -104,8 +114,8 @@ awk '{print $5, $6}' /proc/self/mountinfo | awk -v d="$detached" -v sn="$snaps" 
   | tr -cd 'A-Za-z0-9_./:;, \n-' >&4
 echo "namespace ready" >&4
 exec 4>&-
-exec setpriv --reuid=outsider --regid=outsider --init-groups --no-new-privs \
-  env -i HOME=/home/outsider LANG=C.UTF-8 PATH="$tc:/usr/bin:/bin" \
+exec setpriv --reuid="$acct" --regid="$acct" --init-groups --no-new-privs \
+  env -i HOME="/home/$acct" LANG=C.UTF-8 PATH="$tc:/usr/bin:/bin" \
     LAKE_ARTIFACT_CACHE=false LEAN_NUM_THREADS="$threads" \
     GIT_CONFIG_GLOBAL="$gitcfg" GIT_CONFIG_NOSYSTEM=1 \
   "$@"
