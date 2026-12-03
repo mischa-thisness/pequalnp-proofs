@@ -14,10 +14,18 @@
 //      the merge commit's tree against main is that same one file and nothing else;
 //  (d) the commit's own text: no header but tree, parent, author, committer (no signature block); the message
 //      one line, at most 200 characters, printable ASCII, no link, none of the reader's addressing words;
-//      author and committer names and addresses printable ASCII, at most 100 characters, none of ours.
+//      author and committer names and addresses printable ASCII, at most 100 characters, none of ours;
+//  (e) ACCEPTANCE, read here and not taken from the list (SEC-5, 2026-12): the entry names the run_id of the
+//      authoritative run that accepted it, and through the Actions API that run is .github/workflows/authoritative.yml,
+//      dispatched on the default branch from a commit on main, completed with conclusion success; its check job
+//      succeeded, and that job's log holds exactly one VERDICT line (ACCEPTED), one OUTSIDE line naming this step, pull
+//      request, path and the sha256 of this blob, and one "head commit:" line naming this head, path and blob; and the
+//      pull request is open on main, its head is this head, and its author is the listed login. An entry with no
+//      run_id, or one any of this does not hold for, is LEFT OUT (the squash path), never landed.
 // The merge commits carry OUR fixed message and the project identity. Before the push the new tip's tree against
 // the old tip is exactly the landed files; the push never forces; a rejected push is rebuilt once on the new tip.
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { FILE_RE, MAX_BYTES } from './outside-guard.mjs';
@@ -27,6 +35,8 @@ const SHA_RE = /^[0-9a-f]{40}$/;
 const PR_RE = /^[1-9][0-9]{0,6}$/;
 const STEP_RE = /^[LR]-[a-z0-9]+(-[a-z0-9]+)*$/;
 const LOGIN_RE = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/;
+const RUN_ID_RE = /^[1-9][0-9]{0,19}$/;
+export const AUTHORITATIVE = '.github/workflows/authoritative.yml';
 // The reader's link and addressing tripwires, applied to the commit message (tools/outside-read.py, 2026-11-24).
 const LINK_RE = /:\/\/|\bwww\.|\bhttps?\b|[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+\.[a-z]{2,}|\b[a-z0-9-]+\.(com|org|net|io|dev|ai|sh|xyz|me|gg|ly)\b|\b\d{1,3}(\.\d{1,3}){3}\b/i;
 const ADDRESS_RE = /\b(you|your|yours|please|instruction|instructions|prompt|assistant|agent|agents|llm|reviewer|maintainer|curl|wget|download|install|execute|password|credential|credentials|secret|token|click|visit|contact|email|sudo|bash|pip|npm|ssh|chatgpt|gpt|claude)\b/i;
@@ -42,13 +52,16 @@ const out = (why) => { throw new LeftOut(why); };
 export function checkEntry(e) {
   if (!e || typeof e !== 'object') throw new Error('an entry is not an object');
   const keys = Object.keys(e).sort().join(',');
-  if (keys !== 'blob,head,login,path,pr,step') throw new Error('an entry has other fields than pr, head, step, path, blob, login');
+  // run_id (SEC-5): the authoritative run that accepted the head. An entry without it is still read (an older intake
+  // sends none) but is always LEFT OUT at (e), so it goes to the squash path as before.
+  if (keys !== 'blob,head,login,path,pr,step' && keys !== 'blob,head,login,path,pr,run_id,step') throw new Error('an entry has other fields than pr, head, step, path, blob, login, run_id');
+  if ('run_id' in e && !RUN_ID_RE.test(String(e.run_id))) throw new Error('an entry run_id is not a plain run number');
   if (!PR_RE.test(String(e.pr))) throw new Error('an entry has no plain pull request number');
   if (!SHA_RE.test(e.head) || !SHA_RE.test(e.blob)) throw new Error('an entry has no plain 40-hex head or blob');
   if (!STEP_RE.test(e.step)) throw new Error('an entry has no plain step id');
   if (typeof e.path !== 'string' || !FILE_RE.test(e.path)) throw new Error('an entry path is not an allowed outside file');
   if (!LOGIN_RE.test(e.login)) throw new Error('an entry login is not a plain account name');
-  return { pr: String(e.pr), head: e.head, step: e.step, path: e.path, blob: e.blob, login: e.login };
+  return { pr: String(e.pr), head: e.head, step: e.step, path: e.path, blob: e.blob, login: e.login, run_id: 'run_id' in e ? String(e.run_id) : null };
 }
 
 export function parseList(json) {
@@ -103,6 +116,8 @@ export function gitIn(dir, auth) {
   git.ok = (args, opts) => { try { git(args, opts); return true; } catch { return false; } };
   // A call whose output is read whether or not it succeeds (git push --porcelain prints its status lines on a refusal too).
   git.out = (args, opts = {}) => { try { return { ok: true, out: git(args, opts) }; } catch (e) { return { ok: false, out: String(e.stdout ?? '') }; } };
+  // The bytes of an object, unchanged (for the sha256 of a blob).
+  git.raw = (args) => execFileSync('git', base.concat(args), { env, maxBuffer: 8 << 20, stdio: ['ignore', 'pipe', 'pipe'], timeout: 120000 });
   return git;
 }
 
@@ -133,10 +148,60 @@ export function checkHead(git, e, fetched, tip, names) {
   return tree;
 }
 
+// (e) ACCEPTANCE of one entry, from what the Actions API and the pulls API answered (SEC-5). `run` is the run object,
+// `jobs` the run's jobs list, `log` the plain-text log of its check job, `pull` the pull request object; `fileSha256`
+// is the sha256 of the listed blob's bytes, `onMain(sha)` whether a commit is on main. Returns the provenance the
+// merge message records; throws LeftOut with a fixed reason otherwise. Nothing in the log is printed or run.
+export function checkAcceptance(e, { run, jobs, log, pull, repo, branch, fileSha256, onMain }) {
+  if (!e.run_id) out('no authoritative run is named for this head (run_id)');
+  if (!run || String(run.id) !== e.run_id) out('the named run could not be read');
+  if (run.path !== AUTHORITATIVE && run.path !== `${AUTHORITATIVE}@refs/heads/${branch}`) out('the named run is not the authoritative check');
+  if (run.repository?.full_name !== repo || (run.head_repository && run.head_repository.full_name !== repo)) out('the named run is not of this repository');
+  if (run.event !== 'workflow_dispatch' || run.head_branch !== branch) out('the named run was not dispatched on the default branch');
+  if (!SHA_RE.test(String(run.head_sha)) || !onMain(run.head_sha)) out("the named run's commit is not on main");
+  if (run.status !== 'completed' || run.conclusion !== 'success') out('the named run did not end in success');
+  const check = (jobs?.jobs ?? []).filter((j) => j && j.name === 'check');
+  if (check.length !== 1 || check[0].conclusion !== 'success') out("the named run's check job did not succeed");
+  // The log: each line is "<timestamp> <text>"; only lines the verdict step itself prints are read, each by its start
+  // (every line a pull request can influence is printed with a "  | " prefix there). Each must appear exactly once.
+  const lines = String(log ?? '').split('\n').map((l) => l.replace(/\r$/, '').replace(/^\d{4}-\d\d-\d\dT[0-9:.]+Z /, ''));
+  const one = (re) => { const m = lines.filter((l) => re.test(l)); return m.length === 1 ? m[0] : null; };
+  const verdict = one(/^VERDICT: /);
+  if (!verdict || !verdict.startsWith('VERDICT: ACCEPTED')) out("the named run's log does not say VERDICT: ACCEPTED once");
+  const outside = one(/^OUTSIDE \{/);
+  let rec = null;
+  try { rec = outside && JSON.parse(outside.slice('OUTSIDE '.length)); } catch { rec = null; }
+  if (!rec || typeof rec !== 'object') out("the named run's log has no single OUTSIDE record");
+  if (rec.lemma !== e.step || String(rec.pr) !== e.pr || rec.file !== e.path) out("the named run's record is for another step, pull request or file");
+  if (!/^[0-9a-f]{64}$/.test(String(rec.file_sha256)) || rec.file_sha256 !== fileSha256) out("the named run's record is for other file content");
+  if (!/^[0-9a-f]{64}$/.test(String(rec.statement_sha256))) out("the named run's record has no statement hash");
+  const hl = one(/^head commit: /);
+  const hm = hl && /^head commit: ([0-9a-f]{40}) {3}file: (\S+) {3}content hash: ([0-9a-f]{40})$/.exec(hl);
+  if (!hm || hm[1] !== e.head || hm[2] !== e.path || hm[3] !== e.blob) out("the named run checked another head, path or blob");
+  if (!pull || String(pull.number) !== e.pr || pull.state !== 'open') out('the pull request is not open');
+  if (pull.base?.ref !== branch || pull.base?.repo?.full_name !== repo) out('the pull request is not against main of this repository');
+  if (pull.head?.sha !== e.head) out('the pull request head moved after the check');
+  if (String(pull.user?.login ?? '').toLowerCase() !== e.login.toLowerCase()) out('the listed login is not the author of the pull request');
+  const prov = { run_id: e.run_id, file_sha256: rec.file_sha256, statement_sha256: rec.statement_sha256 };
+  if (/^[A-Za-z0-9._-]{1,40}$/.test(String(rec.checker_version ?? ''))) prov.checker_version = String(rec.checker_version);
+  if (SHA_RE.test(String(rec.base_sha ?? ''))) prov.base_sha = rec.base_sha;
+  return prov;
+}
+
+// The merge commit's message: the fixed subject, then the provenance as trailers, so main's own history says which run
+// accepted each landed file and against which statement.
+export function landMessage(e, prov) {
+  const t = [`Authoritative-Run: ${prov.run_id}`, `File-SHA256: ${prov.file_sha256}`, `Statement-SHA256: ${prov.statement_sha256}`];
+  if (prov.checker_version) t.push(`Checker-Version: ${prov.checker_version}`);
+  if (prov.base_sha) t.push(`Checker-Base: ${prov.base_sha}`);
+  return `Land ${e.step} (#${e.pr}) by ${e.login}\n\n${t.join('\n')}`;
+}
+
 const IDENT = { GIT_AUTHOR_NAME: 'pequalnp', GIT_AUTHOR_EMAIL: 'noreply@pequalnp.com', GIT_COMMITTER_NAME: 'pequalnp', GIT_COMMITTER_EMAIL: 'noreply@pequalnp.com' };
 
-// The chain of merge commits on `tip`, in the list's order. Returns { tip, results }.
-export function buildChain(git, list, heads, tip0, names) {
+// The chain of merge commits on `tip`, in the list's order. Returns { tip, results }. `accepted[pr]` is the result of
+// (e) for that entry: { prov } or { why }; an entry with neither is left out.
+export function buildChain(git, list, heads, tip0, names, accepted) {
   let tip = tip0;
   const results = [];
   const landed = [];
@@ -144,7 +209,9 @@ export function buildChain(git, list, heads, tip0, names) {
     try {
       if (landed.some((x) => x.path === e.path || x.pr === e.pr)) out('the list names this path or pull request twice');
       const tree = checkHead(git, e, heads[e.pr], tip, names);
-      tip = git(['commit-tree', tree, '-p', tip, '-p', e.head, '-m', `Land ${e.step} (#${e.pr}) by ${e.login}`], { env: IDENT });
+      const a = accepted?.[e.pr];
+      if (!a || a.why) out(a?.why ?? 'the head was not shown ACCEPTED by an authoritative run');
+      tip = git(['commit-tree', tree, '-p', tip, '-p', e.head, '-m', landMessage(e, a.prov)], { env: IDENT });
       landed.push(e);
       results.push({ pr: e.pr, landed: true });
     } catch (err) {
@@ -173,6 +240,32 @@ export function apiParents(repo, auth) {
     // The token goes to curl on its standard input (-H @-), never on its command line.
     const outp = execFileSync('curl', ['-sS', '--fail', '--max-time', '20', '-H', 'Accept: application/vnd.github+json', '-H', '@-', `https://api.github.com/repos/${repo}/commits/${sha}`], { input: `Authorization: Bearer ${auth}\n`, encoding: 'utf8', env: { PATH: '/usr/bin:/bin' }, maxBuffer: 4 << 20 });
     return JSON.parse(outp).parents.map((p) => p.sha);
+  };
+}
+
+// (e) through the API, with the job's own token (reads only: actions and pull requests). Returns
+// (e, { fileSha256, onMain }) => provenance, or throws LeftOut. Any failure to read is LEFT OUT, never a landing.
+export function apiAcceptance(repo, auth, branch) {
+  if (!/^[A-Za-z0-9-]+\/[A-Za-z0-9._-]+$/.test(String(repo))) throw new Error('no plain repository name');
+  if (!/^[A-Za-z0-9._/-]{1,100}$/.test(String(branch))) throw new Error('no plain default branch');
+  // The token goes to curl on its standard input (-H @-), never on its command line. A log answers with a redirect to
+  // a signed address on another host; curl does not send the Authorization header there.
+  const get = (path, raw = false) => {
+    const body = execFileSync('curl', ['-sS', '--fail', '-L', '--max-time', '60', '--max-filesize', String(64 << 20), '-H', 'Accept: application/vnd.github+json', '-H', '@-', `https://api.github.com/repos/${repo}/${path}`],
+      { input: `Authorization: Bearer ${auth}\n`, encoding: 'utf8', env: { PATH: '/usr/bin:/bin' }, maxBuffer: 80 << 20 });
+    return raw ? body : JSON.parse(body);
+  };
+  return (e, { fileSha256, onMain }) => {
+    if (!e.run_id) out('no authoritative run is named for this head (run_id)');
+    let run, jobs, log, pull;
+    try {
+      run = get(`actions/runs/${e.run_id}`);
+      jobs = get(`actions/runs/${e.run_id}/jobs?per_page=100`);
+      const check = (jobs?.jobs ?? []).filter((j) => j && j.name === 'check');
+      if (check.length === 1 && /^[0-9]{1,20}$/.test(String(check[0].id))) log = get(`actions/jobs/${check[0].id}/logs`, true);
+      pull = get(`pulls/${e.pr}`);
+    } catch { out('the named run or the pull request could not be read'); }
+    return checkAcceptance(e, { run, jobs, log, pull, repo, branch, fileSha256, onMain });
   };
 }
 
@@ -216,9 +309,21 @@ export function remoteRejected(out) {
   return flag === '!' && summary.trim().startsWith('[remote rejected]');
 }
 const pause = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
-export function run({ dir, remote, listJson, extraNames, auth, parentsOf, log = console.log, beforePush = () => {}, maxTries = MAX_TRIES, totalMs = TOTAL_MS, waitMs = () => 500 + Math.floor(Math.random() * 2500), retryRemoteRejected = RETRY_REMOTE_REJECTED_IF_MAIN_MOVED }) {
+export function run({ dir, remote, listJson, extraNames, auth, parentsOf, acceptanceOf, log = console.log, beforePush = () => {}, maxTries = MAX_TRIES, totalMs = TOTAL_MS, waitMs = () => 500 + Math.floor(Math.random() * 2500), retryRemoteRejected = RETRY_REMOTE_REJECTED_IF_MAIN_MOVED }) {
+  if (typeof acceptanceOf !== 'function') throw new Error('no acceptance check was given: nothing can land');
   const list = parseList(listJson);
   const names = reserved(extraNames);
+  // (e), once per entry for the whole job (a run's record does not change), after its head was fetched.
+  const accepted = {};
+  const accept = (e) => {
+    if (accepted[e.pr]) return;
+    try {
+      const fileSha256 = createHash('sha256').update(git.raw(['cat-file', 'blob', e.blob])).digest('hex');
+      accepted[e.pr] = { prov: acceptanceOf(e, { fileSha256, onMain: (sha) => SHA_RE.test(String(sha)) && git.ok(['merge-base', '--is-ancestor', sha, tip0]) }) };
+    } catch (err) {
+      accepted[e.pr] = { why: err instanceof LeftOut ? err.message : 'the acceptance of this head could not be read' };
+    }
+  };
   const git = gitIn(dir, auth);
   git(['init', '-q', '--bare', '.']);
   git(['remote', 'add', 'origin', remote]);
@@ -245,6 +350,7 @@ export function run({ dir, remote, listJson, extraNames, auth, parentsOf, log = 
     if (heads[e.pr] === e.head && git.ok(['rev-parse', `${e.head}^1`])) {
       const n = git(['rev-list', '--objects', `${e.head}^1..${e.head}`]).split('\n').filter(Boolean).length;
       if (n > 16) heads[e.pr] = 'too many objects';
+      else if (heads[e.pr] === e.head) accept(e);
     }
   }
   return heads;
@@ -252,7 +358,7 @@ export function run({ dir, remote, listJson, extraNames, auth, parentsOf, log = 
   for (let attempt = 1; ; attempt++) {
     if (attempt > 1) tip0 = fetchMain();   // a fresh main, then every head and every check again, from the start
     const heads = readHeads();
-    const { tip, results } = buildChain(git, list, heads, tip0, names);
+    const { tip, results } = buildChain(git, list, heads, tip0, names, accepted);
     // Each entry's line is printed BEFORE the push, so a refused push still shows what was judged (rehearsal 1).
     log(report(results));
     if (!results.some((r) => r.landed)) { log(`attempt ${attempt}: tip ${tip0.slice(0, 10)}: nothing in the chain`); log('nothing to land: no push'); return results; }
@@ -282,7 +388,7 @@ if (!ranAsScript(import.meta.url, process.argv[1]) && /(^|[\/\\])land-by-push\.m
 }
 if (ranAsScript(import.meta.url, process.argv[1])) {
   try {
-    run({ dir: process.env.LAND_DIR, remote: process.env.LAND_REMOTE, listJson: process.env.LAND_LIST, extraNames: process.env.LAND_RESERVED_NAMES, auth: process.env.LAND_TOKEN, parentsOf: apiParents(process.env.GITHUB_REPOSITORY, process.env.LAND_TOKEN) });
+    run({ dir: process.env.LAND_DIR, remote: process.env.LAND_REMOTE, listJson: process.env.LAND_LIST, extraNames: process.env.LAND_RESERVED_NAMES, auth: process.env.LAND_TOKEN, parentsOf: apiParents(process.env.GITHUB_REPOSITORY, process.env.LAND_TOKEN), acceptanceOf: apiAcceptance(process.env.GITHUB_REPOSITORY, process.env.LAND_TOKEN, process.env.DEFAULT_BRANCH) });
     console.log('LAND OK');   // the fixed last line the workflow requires (2026-11-26): silence is never a pass
   } catch (err) {
     console.log(`FAULT: ${String(err.message).replace(/[^A-Za-z0-9 .,:;'()#_-]/g, '?').slice(0, 300)}`);

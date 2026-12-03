@@ -6,7 +6,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdtempSync as mkdtemp, rmSync, writeFileSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { run, parseList, checkCommitText, reserved, LeftOut, MAX_ENTRIES, pushStatus, MAX_TRIES, pushKind, remoteRejected, RETRY_REMOTE_REJECTED_IF_MAIN_MOVED, MAX_REMOTE_RETRIES } from './land-by-push.mjs';
+import { run, parseList, checkCommitText, reserved, LeftOut, MAX_ENTRIES, pushStatus, MAX_TRIES, pushKind, remoteRejected, RETRY_REMOTE_REJECTED_IF_MAIN_MOVED, MAX_REMOTE_RETRIES, checkAcceptance, landMessage, AUTHORITATIVE } from './land-by-push.mjs';
 
 // Every temporary folder a test here makes is removed when this file's run ends, pass or fail.
 const made = []; process.on('exit', () => { for (const d of made) rmSync(d, { recursive: true, force: true }); });
@@ -52,9 +52,11 @@ function land(w, list, extra, opts = {}) {
   const lines = [];
   const dir = mkdtempSync(join(w.root, 'store-'));
   const parentsOf = (sha) => g(w.root, ['--git-dir', w.remote, 'rev-list', '--parents', '-n', '1', sha]).split(' ').slice(1);
-  const res = run({ dir, remote: w.remote, listJson: JSON.stringify(list), extraNames: extra, parentsOf, log: (s) => lines.push(s), waitMs: () => 0, ...opts });
+  const res = run({ dir, remote: w.remote, listJson: JSON.stringify(list), extraNames: extra, parentsOf, acceptanceOf: ACCEPT, log: (s) => lines.push(s), waitMs: () => 0, ...opts });
   return { res, dir, text: lines.join('\n'), main: g(w.root, ['--git-dir', w.remote, 'rev-parse', 'main']) };
 }
+// (e) stubbed for the git cases: every fetched head counts as accepted by run 7, with the blob's real sha256.
+const ACCEPT = (e, { fileSha256 }) => ({ run_id: '7', file_sha256: fileSha256, statement_sha256: 'c'.repeat(64) });
 const why = (res, n) => res.find((r) => r.pr === n)?.why ?? 'landed';
 
 test('a good single-commit head lands, and main contains it with our merge message', () => {
@@ -128,7 +130,7 @@ test('a refusal of another kind (a hook): the line of each entry is printed, one
   writeFileSync(join(w.remote, 'hooks', 'pre-receive'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
   const lines = []; const dir = mkdtempSync(join(w.root, 'store-'));
   const parentsOf = (sha) => g(w.root, ['--git-dir', w.remote, 'rev-list', '--parents', '-n', '1', sha]).split(' ').slice(1);
-  assert.throws(() => run({ dir, remote: w.remote, listJson: JSON.stringify([e, bad]), parentsOf, log: (s) => lines.push(s), waitMs: () => 0 }), /refused, not as a fast-forward/);
+  assert.throws(() => run({ dir, remote: w.remote, listJson: JSON.stringify([e, bad]), parentsOf, acceptanceOf: ACCEPT, log: (s) => lines.push(s), waitMs: () => 0 }), /refused, not as a fast-forward/);
   const text = lines.join('\n');
   assert.match(text, new RegExp(`in the chain #${e.pr}\nleft out #${bad.pr}: the added file is not the listed content\nattempt 1: tip [0-9a-f]{10}: refused, another kind`));
   assert.equal((text.match(/^attempt \d+: tip /gm) || []).length, 1);   // one attempt (its kind line is data beside it)
@@ -190,7 +192,7 @@ test('another kind of refusal: its kind is printed as filtered data, and it is a
   let text = ''; assert.throws(() => { try { land(w, [e]); } catch (x) { throw x; } }, /refused, not as a fast-forward/);
   const lines = []; const w2 = world(); const e2 = pr(w2, add()); hookOnce(w2);
   const dir = mkdtempSync(join(w2.root, 'store-')); const parentsOf = (sha) => g(w2.root, ['--git-dir', w2.remote, 'rev-list', '--parents', '-n', '1', sha]).split(' ').slice(1);
-  assert.throws(() => run({ dir, remote: w2.remote, listJson: JSON.stringify([e2]), parentsOf, log: (s) => lines.push(s), waitMs: () => 0 }));
+  assert.throws(() => run({ dir, remote: w2.remote, listJson: JSON.stringify([e2]), parentsOf, acceptanceOf: ACCEPT, log: (s) => lines.push(s), waitMs: () => 0 }));
   text = lines.join('\n');
   assert.match(text, /attempt 1: tip [0-9a-f]{10}: refused, another kind\nattempt 1: the refusal's kind \(data, not acted on\): flag refused, summary \[remote rejected\] \(pre-receive hook declined\)/);
   assert.doesNotMatch(text, /landed #/);
@@ -221,7 +223,7 @@ test('switch ON: at most three retries of a remote rejection, then a FAULT; the 
   assert.equal(MAX_REMOTE_RETRIES, 3);
   const w = world(); const e = pr(w, add()); hookEvery(w);
   const lines = []; const dir = mkdtempSync(join(w.root, 'store-')); const parentsOf = (sha) => g(w.root, ['--git-dir', w.remote, 'rev-list', '--parents', '-n', '1', sha]).split(' ').slice(1);
-  assert.throws(() => run({ dir, remote: w.remote, listJson: JSON.stringify([e]), parentsOf, log: (s) => lines.push(s), waitMs: () => 0, retryRemoteRejected: true }), /refused by the remote 4 times while main moved/);
+  assert.throws(() => run({ dir, remote: w.remote, listJson: JSON.stringify([e]), parentsOf, acceptanceOf: ACCEPT, log: (s) => lines.push(s), waitMs: () => 0, retryRemoteRejected: true }), /refused by the remote 4 times while main moved/);
   const text = lines.join('\n');
   assert.equal((text.match(/^attempt \d+: tip [0-9a-f]{10}: refused, another kind$/gm) || []).length, 4);
   assert.equal((text.match(/^attempt \d+: the refusal's kind \(data, not acted on\): flag refused, summary \[remote rejected\]/gm) || []).length, 4);
@@ -231,7 +233,7 @@ test('switch ON: at most three retries of a remote rejection, then a FAULT; the 
 test('switch OFF: the kind line is printed on the one such refusal before the FAULT', () => {
   const w = world(); const e = pr(w, add()); hookEvery(w);
   const lines = []; const dir = mkdtempSync(join(w.root, 'store-')); const parentsOf = (sha) => g(w.root, ['--git-dir', w.remote, 'rev-list', '--parents', '-n', '1', sha]).split(' ').slice(1);
-  assert.throws(() => run({ dir, remote: w.remote, listJson: JSON.stringify([e]), parentsOf, log: (s) => lines.push(s), waitMs: () => 0 }), /refused, not as a fast-forward/);
+  assert.throws(() => run({ dir, remote: w.remote, listJson: JSON.stringify([e]), parentsOf, acceptanceOf: ACCEPT, log: (s) => lines.push(s), waitMs: () => 0 }), /refused, not as a fast-forward/);
   assert.equal((lines.join('\n').match(/the refusal's kind \(data, not acted on\)/g) || []).length, 1);
 });
 
@@ -314,5 +316,88 @@ test('the list itself: shape refused whole', () => {
     writeFileSync(join(d, 'w', 'land-by-push.mjs'), `import ${JSON.stringify(LBP)};\n`);
     const r = spawnSync(process.execPath, [join(d, 'w', 'land-by-push.mjs')], { encoding: 'utf8', env });
     assert.equal(r.status, 3); assert.match(r.stdout, /^FAULT: land-by-push was started but did not run/);
+  });
+}
+
+// (e) ACCEPTANCE (SEC-5): a head lands only if the named authoritative run accepted that very pull request, head, path,
+// blob and content, and the listed login is the pull request's author. The API answers are plain objects here.
+{
+  const REPO = 'owner/repo', BRANCH = 'main';
+  const FSHA = 'f'.repeat(64), SSHA = 'c'.repeat(64);
+  const entry = { pr: '42', head: 'a'.repeat(40), step: 'L-meta-9', path: P(42), blob: 'b'.repeat(40), login: 'someone', run_id: '123456' };
+  const TS = '2026-12-01T10:00:00.1234567Z ';
+  const logOf = (e, { verdict = 'VERDICT: ACCEPTED (checker exit 0)', extra = [] } = {}) => [
+    'Run something',
+    `OUTSIDE ${JSON.stringify({ lemma: e.step, pr: Number(e.pr), file: e.path, file_sha256: FSHA, statement_sha256: SSHA, kind: 'check', checker_version: '7', base_sha: 'd'.repeat(40) })}`,
+    '  | OUTSIDE {"lemma":"L-other"}',
+    `pull request: ${e.pr}   gap: ${e.step}   author (credit): ${e.login}`,
+    `head commit: ${e.head}   file: ${e.path}   content hash: ${e.blob}`,
+    verdict, ...extra].map((l) => TS + l).join('\n');
+  const good = (e = entry) => ({
+    run: { id: Number(e.run_id), path: AUTHORITATIVE, repository: { full_name: REPO }, head_repository: { full_name: REPO }, event: 'workflow_dispatch', head_branch: BRANCH, head_sha: 'e'.repeat(40), status: 'completed', conclusion: 'success' },
+    jobs: { jobs: [{ id: 9, name: 'check', conclusion: 'success' }, { id: 10, name: 'read', conclusion: 'skipped' }] },
+    log: logOf(e),
+    pull: { number: Number(e.pr), state: 'open', base: { ref: BRANCH, repo: { full_name: REPO } }, head: { sha: e.head }, user: { login: 'SomeOne' } },
+    repo: REPO, branch: BRANCH, fileSha256: FSHA, onMain: (sha) => sha === 'e'.repeat(40),
+  });
+  const reason = (e, mut) => { const a = good(e); mut(a); try { checkAcceptance(e, a); return 'accepted'; } catch (x) { assert.ok(x instanceof LeftOut, String(x)); return x.message; } };
+
+  test('acceptance: a run that accepted this head gives the provenance', () => {
+    assert.deepEqual(checkAcceptance(entry, good()), { run_id: '123456', file_sha256: FSHA, statement_sha256: SSHA, checker_version: '7', base_sha: 'd'.repeat(40) });
+  });
+
+  test('acceptance: each way a run can fail to back the entry leaves the head out', () => {
+    assert.match(reason({ ...entry, run_id: null }, () => {}), /no authoritative run is named/);
+    assert.match(reason(entry, (a) => { a.run.id = 1; }), /could not be read/);
+    assert.match(reason(entry, (a) => { a.run.path = '.github/workflows/advisory.yml'; }), /not the authoritative check/);
+    assert.match(reason(entry, (a) => { a.run.repository.full_name = 'fork/repo'; }), /not of this repository/);
+    assert.match(reason(entry, (a) => { a.run.head_branch = 'other'; }), /not dispatched on the default branch/);
+    assert.match(reason(entry, (a) => { a.run.event = 'push'; }), /not dispatched on the default branch/);
+    assert.match(reason(entry, (a) => { a.onMain = () => false; }), /commit is not on main/);
+    assert.match(reason(entry, (a) => { a.run.conclusion = 'failure'; }), /did not end in success/);
+    assert.match(reason(entry, (a) => { a.jobs.jobs[0].conclusion = 'failure'; }), /check job did not succeed/);
+    assert.match(reason(entry, (a) => { a.log = logOf(entry, { verdict: 'VERDICT: REJECTED (checker exit 1)' }); }), /VERDICT: ACCEPTED once/);
+    assert.match(reason(entry, (a) => { a.log = logOf(entry, { extra: ['VERDICT: ACCEPTED (checker exit 0)'] }); }), /VERDICT: ACCEPTED once/);
+    assert.match(reason(entry, (a) => { a.log = a.log.replace(/OUTSIDE \{/, 'OUTSIDE-NOT {'); }), /no single OUTSIDE record/);
+    assert.match(reason({ ...entry, step: 'L-meta-10' }, (a) => { a.log = logOf(entry); }), /another step, pull request or file/);
+    assert.match(reason(entry, (a) => { a.fileSha256 = '0'.repeat(64); }), /other file content/);
+    assert.match(reason(entry, (a) => { a.log = logOf({ ...entry, head: '1'.repeat(40) }); }), /another head, path or blob/);
+    assert.match(reason(entry, (a) => { a.log = logOf({ ...entry, blob: '2'.repeat(40) }); }), /another head, path or blob/);
+    assert.match(reason(entry, (a) => { a.pull.state = 'closed'; }), /not open/);
+    assert.match(reason(entry, (a) => { a.pull.base.ref = 'dev'; }), /not against main/);
+    assert.match(reason(entry, (a) => { a.pull.head.sha = '3'.repeat(40); }), /head moved/);
+    assert.match(reason(entry, (a) => { a.pull.user.login = 'someone-else'; }), /not the author/);
+  });
+
+  test('acceptance: the merge message carries the run and the hashes as trailers', () => {
+    const msg = landMessage(entry, checkAcceptance(entry, good()));
+    assert.equal(msg, `Land L-meta-9 (#42) by someone\n\nAuthoritative-Run: 123456\nFile-SHA256: ${FSHA}\nStatement-SHA256: ${SSHA}\nChecker-Version: 7\nChecker-Base: ${'d'.repeat(40)}`);
+  });
+
+  test('the list: run_id is optional, and plain digits only', () => {
+    const ok = { pr: '5', head: 'a'.repeat(40), step: 'L-meta-9', path: P(5), blob: 'b'.repeat(40), login: 'someone' };
+    assert.equal(parseList(JSON.stringify([ok]))[0].run_id, null);
+    assert.equal(parseList(JSON.stringify([{ ...ok, run_id: 123 }]))[0].run_id, '123');
+    assert.throws(() => parseList(JSON.stringify([{ ...ok, run_id: '12a' }])), /plain run number/);
+    assert.throws(() => parseList(JSON.stringify([{ ...ok, run_id: 0 }])), /plain run number/);
+  });
+
+  test('a head its run does not back is left out with the reason, and the good one beside it lands with the trailers', () => {
+    const w = world(); const a = pr(w, add()), b = pr(w, add());
+    const acceptanceOf = (e, ctx) => { if (e.pr === b.pr) throw new LeftOut('the listed login is not the author of the pull request'); return ACCEPT(e, ctx); };
+    const { res, main } = land(w, [a, b], undefined, { acceptanceOf });
+    assert.equal(why(res, a.pr), 'landed');
+    assert.equal(why(res, b.pr), 'the listed login is not the author of the pull request');
+    const body = g(w.root, ['--git-dir', w.remote, 'log', '-1', '--format=%B', main]);
+    const sha = execFileSync('git', ['--git-dir', w.remote, 'cat-file', 'blob', a.blob], { env: ENV }).toString('utf8');
+    assert.match(body, new RegExp(`^Land L-meta-9 \\(#${a.pr}\\) by someone\\n\\nAuthoritative-Run: 7\\nFile-SHA256: [0-9a-f]{64}\\n`));
+    assert.ok(sha.length > 0);
+  });
+
+  test('an acceptance check that cannot be read leaves the head out; none given lands nothing', () => {
+    const w = world(); const a = pr(w, add());
+    const { res } = land(w, [a], undefined, { acceptanceOf: () => { throw new Error('network down'); } });
+    assert.equal(why(res, a.pr), 'the acceptance of this head could not be read');
+    assert.throws(() => land(w, [a], undefined, { acceptanceOf: undefined }), /no acceptance check/);
   });
 }

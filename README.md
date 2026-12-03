@@ -85,6 +85,12 @@ four fields are in the check record behind every read receipt. `tools/checker-ve
 to the sha256 of `lean/CheckLemma.lean` and `tools/check-lean.mjs`, so a verdict can be re-run with the exact checker
 after the run's log has expired.
 
+A proof landed by `.github/workflows/land-by-push.yml` lands only after that job has read the authoritative run named
+for it through the API and found it ACCEPTED for the same pull request, head, file and author. Its merge commit on
+`main` carries the run as trailers (`Authoritative-Run`, `File-SHA256`, `Statement-SHA256`, `Checker-Version`,
+`Checker-Base`), so the history itself says which run accepted the file. Squash landings made by the intake carry no
+such trailers.
+
 ## Run the checker yourself
 
 You need Linux or macOS (on Windows: WSL2), `elan` (the Lean toolchain manager) and Node.js 20 or later.

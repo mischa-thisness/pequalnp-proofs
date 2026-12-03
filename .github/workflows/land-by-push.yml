@@ -5,7 +5,11 @@
 # Started only by our dispatch, from the default branch, with a list the intake built of heads that are ACCEPTED,
 # read plain and recorded on the hub, from no struck or listed handle. This job does not judge a proof: it checks
 # the SHAPE of each head (.github/scripts/land-by-push.mjs) and leaves out any head of another shape, which the
-# intake then lands by today's squash path. Nothing fetched here is checked out, built or run: git plumbing only,
+# intake then lands by today's squash path. It also does not take the list's word that a head was ACCEPTED (SEC-5):
+# each entry names the run_id of its authoritative run, and the script reads that run, its check job's log and the
+# pull request through the API (actions: read, pull-requests: read) and lands only a head that run accepted, with the
+# same pull request, path, blob and author; the run id and the file and statement hashes go into the merge message.
+# An entry without run_id (an intake that predates it) is left out, to the squash path. Nothing fetched here is checked out, built or run: git plumbing only,
 # in a bare store, object checking on, hooks off.
 name: land-by-push
 
@@ -13,13 +17,16 @@ on:
   workflow_dispatch:
     inputs:
       list:
-        description: 'JSON list from the intake, 1 to 50 entries of {pr, head, step, path, blob, login}'
+        description: 'JSON list from the intake, 1 to 50 entries of {pr, head, step, path, blob, login, run_id}; run_id is the authoritative run that accepted the head (an entry without it is left out)'
         required: true
         type: string
 
-# Write the repository's contents, and nothing else. The token is used for one push (and, if main moved, one more).
+# Write the repository's contents; read the authoritative runs and the pull requests (SEC-5). The token is used for one
+# push (and, if main moved, one more), and for reads of the runs, their check job's log and the pull requests.
 permissions:
   contents: write
+  actions: read
+  pull-requests: read
 
 # One landing job at a time: two chains built on one main would race.
 concurrency:
