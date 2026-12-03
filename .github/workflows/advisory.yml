@@ -99,8 +99,10 @@ jobs:
           # The installer pinned by release and sha256 (.github/scripts/install-elan.sh, as in authoritative.yml).
           # The script is read from the BASE side of the merge (HEAD^1), never from the pull request's copy.
           # (A fork can still rewrite this whole file in its own pull_request run; that is why this check is advisory.)
+          # The toolchain's pin too (.github/base.lock, SEC-6), from the same side.
           git show 'HEAD^1:.github/scripts/install-elan.sh' > "$RUNNER_TEMP/install-elan.sh"
-          sh "$RUNNER_TEMP/install-elan.sh" "$ELAN_VERSION" "$ELAN_SHA256" "$HOME/.elan" "$(cat lean/lean-toolchain)"
+          git show 'HEAD^1:.github/base.lock' > "$RUNNER_TEMP/base.lock"
+          sh "$RUNNER_TEMP/install-elan.sh" "$ELAN_VERSION" "$ELAN_SHA256" "$HOME/.elan" "$(cat lean/lean-toolchain)" "$RUNNER_TEMP/base.lock"
           echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
 
       - name: Fetch the prebuilt Mathlib

@@ -16,6 +16,7 @@ lean/lean-toolchain text eol=lf
 .gitattributes  text eol=lf
 .gitignore      text eol=lf
 .github/CODEOWNERS text eol=lf
+.github/base.lock text eol=lf
 
 # The proofs sent in by outside agents are data, recorded by the sha256 of their bytes. Several hundred of them were
 # landed with CRLF or mixed line ends. They are never converted, in either direction: this line must stay LAST so

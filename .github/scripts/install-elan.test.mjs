@@ -2,7 +2,10 @@
 // THE INSTALLER PIN (red team ruling, 2026-11-25): install-elan.sh runs here with a stub curl and a
 // recording tar. Wrong bytes give the FAULT line and a non-zero exit, and nothing is extracted; a download
 // that keeps failing is tried five times, then a FAULT; the right bytes (a stand-in archive) do install.
-// Only the test's copy is changed: the architecture (this test may run on another one) and the waits.
+// THE TOOLCHAIN PIN (SEC-6): the Lean toolchain comes the same way, checked against the `toolchain` line of the lock
+// file (.github/base.lock), and is unpacked where elan keeps it; `elan toolchain install` is never run.
+// Only the test's copy is changed: the architecture (this test may run on another one) and the waits. zstd is a stub
+// that passes the bytes through (the stand-in toolchain is a plain tar), so the test needs no zstd.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, writeFileSync, mkdtempSync, mkdirSync, rmSync, existsSync, chmodSync } from 'node:fs';
@@ -28,18 +31,27 @@ function setup() {
   writeFileSync(join(d, 'src', 'elan-init'), `#!/bin/sh\nmkdir -p "$ELAN_HOME/bin"\nprintf '#!/bin/sh\\necho "$*" >> "$ELAN_HOME/elan.log"\\n' > "$ELAN_HOME/bin/elan"\nchmod +x "$ELAN_HOME/bin/elan"\necho "init $*" > "$ELAN_HOME/init.log"\n`);
   chmodSync(join(d, 'src', 'elan-init'), 0o755);
   execFileSync(TAR, ['-czf', join(d, 'asset.tar.gz'), '-C', join(d, 'src'), 'elan-init']);
-  // stub curl: counts its calls; the first FAIL_FIRST calls fail with 56, then it writes the asset to -o.
+  // A stand-in toolchain: lean-4.0.0-linux/bin/{lean,lake}, a plain tar under the .tar.zst name.
+  mkdirSync(join(d, 'tsrc', 'lean-4.0.0-linux', 'bin'), { recursive: true });
+  for (const b of ['lean', 'lake']) writeFileSync(join(d, 'tsrc', 'lean-4.0.0-linux', 'bin', b), `#!/bin/sh\necho ${b}\n`);
+  execFileSync(TAR, ['-cf', join(d, 'lean.tar.zst'), '-C', join(d, 'tsrc'), 'lean-4.0.0-linux']);
+  // stub curl: counts its calls; the first FAIL_FIRST calls fail with 56, then it writes the asset the URL names to -o.
   mkdirSync(join(d, 'bin'));
   writeFileSync(join(d, 'bin', 'curl'), `#!/bin/sh\nn=$(( $(cat "${d}/curl.n" 2>/dev/null || echo 0) + 1 )); echo $n > "${d}/curl.n"\n` +
     `while [ $# -gt 0 ]; do [ "$1" = -o ] && out=$2; last=$1; shift; done\necho "$last" >> "${d}/curl.urls"\n` +
-    `[ "$n" -le "$FAIL_FIRST" ] && { echo "curl: (56) Connection died" >&2; exit 56; }\ncp "${d}/asset.tar.gz" "$out"\n`);
+    `[ "$n" -le "$FAIL_FIRST" ] && { echo "curl: (56) Connection died" >&2; exit 56; }\n` +
+    `case "$last" in *.tar.zst) cp "${d}/lean.tar.zst" "$out" ;; *) cp "${d}/asset.tar.gz" "$out" ;; esac\n`);
   writeFileSync(join(d, 'bin', 'tar'), `#!/bin/sh\necho "$*" >> "${d}/tar.calls"\nexec "${TAR}" "$@"\n`);
-  chmodSync(join(d, 'bin', 'curl'), 0o755); chmodSync(join(d, 'bin', 'tar'), 0o755);
+  writeFileSync(join(d, 'bin', 'zstd'), `#!/bin/sh\nfor a; do f=$a; done\nexec cat "$f"\n`);
+  for (const b of ['curl', 'tar', 'zstd']) chmodSync(join(d, 'bin', b), 0o755);
   const good = createHash('sha256').update(readFileSync(join(d, 'asset.tar.gz'))).digest('hex');
-  const run = (sha, failFirst = 0) => spawnSync('/bin/sh', [join(d, 'install.sh'), 'v4.4.0', sha, join(d, 'home'), 'leanprover/lean4:v4.0.0'],
+  const tgood = createHash('sha256').update(readFileSync(join(d, 'lean.tar.zst'))).digest('hex');
+  const lock = (tsha) => { writeFileSync(join(d, 'base.lock'), `# pins\ntoolchain leanprover/lean4:v3.9.9 ${'1'.repeat(64)}\n` + (tsha ? `toolchain leanprover/lean4:v4.0.0 ${tsha}\n` : '')); };
+  lock(tgood);
+  const run = (sha, failFirst = 0) => spawnSync('/bin/sh', [join(d, 'install.sh'), 'v4.4.0', sha, join(d, 'home'), 'leanprover/lean4:v4.0.0', join(d, 'base.lock')],
     { encoding: 'utf8', env: { PATH: `${d}/bin:/usr/bin:/bin:/usr/sbin:/sbin`, FAIL_FIRST: String(failFirst) } });
   const read = (f) => existsSync(join(d, f)) ? readFileSync(join(d, f), 'utf8') : '';
-  return { d, good, run, read, done: () => rmSync(d, { recursive: true, force: true }) };
+  return { d, good, tgood, lock, run, read, done: () => rmSync(d, { recursive: true, force: true }) };
 }
 
 test('a wrong sha256: the FAULT line, a non-zero exit, nothing extracted or run, no retry', () => {
@@ -67,15 +79,42 @@ test('a download that keeps failing: five tries, then the FAULT line, nothing ex
   } finally { t.done(); }
 });
 
-test('positive control: the pinned bytes after two failed downloads install elan, then the toolchain', () => {
+test('positive control: the pinned bytes after two failed downloads install elan, then the pinned toolchain', () => {
   const t = setup();
   try {
     const r = t.run(t.good, 2);
     assert.equal(r.status, 0, r.stdout + r.stderr);
-    assert.equal(t.read('curl.n').trim(), '3');
+    assert.equal(t.read('curl.n').trim(), '4');
     assert.match(r.stdout, new RegExp(`elan v4\\.4\\.0: sha256 ${t.good} \\(the pinned one\\)`));
+    assert.match(r.stdout, new RegExp(`Lean toolchain leanprover/lean4:v4\\.0\\.0: sha256 ${t.tgood} \\(the pinned one\\)`));
     assert.equal(t.read('home/init.log'), 'init -y --no-modify-path --default-toolchain none\n');
-    assert.equal(t.read('home/elan.log'), 'toolchain install leanprover/lean4:v4.0.0\n');
+    assert.equal(t.read('home/elan.log'), '', 'elan was asked to install a toolchain (that download checks no hash)');
+    assert.equal(t.read('home/toolchains/leanprover--lean4---v4.0.0/bin/lean'), '#!/bin/sh\necho lean\n', 'the toolchain is not where elan keeps it');
+    assert.equal(t.read('curl.urls').trim().split('\n').pop(), 'https://github.com/leanprover/lean4/releases/download/v4.0.0/lean-4.0.0-linux.tar.zst');
+  } finally { t.done(); }
+});
+
+test('the toolchain: other bytes are a FAULT, never retried and never extracted', () => {
+  const t = setup();
+  try {
+    t.lock('2'.repeat(64));
+    const r = t.run(t.good);
+    assert.notEqual(r.status, 0);
+    assert.equal(r.stdout.trim().split('\n').pop(), "FAULT: the Lean toolchain's sha256 is not the pinned one; nothing of it was extracted");
+    assert.equal(t.read('curl.n').trim(), '2', 'a hash mismatch was downloaded again');
+    assert.equal(existsSync(join(t.d, 'home', 'toolchains')), false, 'something of the toolchain was extracted');
+  } finally { t.done(); }
+});
+
+test('the toolchain: one with no line in the lock file is a FAULT before any download', () => {
+  const t = setup();
+  try {
+    t.lock(null);
+    const r = t.run(t.good);
+    assert.notEqual(r.status, 0);
+    assert.equal(r.stdout.trim(), 'FAULT: the toolchain leanprover/lean4:v4.0.0 has no pinned sha256 in the lock file; nothing was downloaded');
+    assert.equal(t.read('curl.n'), '');
+    assert.equal(existsSync(join(t.d, 'home')), false);
   } finally { t.done(); }
 });
 
@@ -99,9 +138,9 @@ test('both workflows: no unpinned installer, the same pins, no action, the scrip
   }
   assert.equal(pin(advisory, 'ELAN_VERSION'), pin(workflow, 'ELAN_VERSION'), 'the two workflows pin different elan versions');
   assert.equal(pin(advisory, 'ELAN_SHA256'), pin(workflow, 'ELAN_SHA256'), 'the two workflows pin different hashes');
-  assert.match(workflow, /sh "\$W\/base\/\.github\/scripts\/install-elan\.sh" "\$ELAN_VERSION" "\$ELAN_SHA256" "\$ELAN_HOME"/);
+  assert.match(workflow, /sh "\$W\/base\/\.github\/scripts\/install-elan\.sh" "\$ELAN_VERSION" "\$ELAN_SHA256" "\$ELAN_HOME" "\$\(cat "\$W\/base\/lean\/lean-toolchain"\)" "\$W\/base\/\.github\/base\.lock"/);
   // advisory: the script from the BASE side of the merge, never the pull request's copy.
-  assert.match(advisory, /git show 'HEAD\^1:\.github\/scripts\/install-elan\.sh' > "\$RUNNER_TEMP\/install-elan\.sh"\n\s+sh "\$RUNNER_TEMP\/install-elan\.sh" "\$ELAN_VERSION" "\$ELAN_SHA256"/);
+  assert.match(advisory, /git show 'HEAD\^1:\.github\/scripts\/install-elan\.sh' > "\$RUNNER_TEMP\/install-elan\.sh"\n\s+git show 'HEAD\^1:\.github\/base\.lock' > "\$RUNNER_TEMP\/base\.lock"\n\s+sh "\$RUNNER_TEMP\/install-elan\.sh" "\$ELAN_VERSION" "\$ELAN_SHA256" "\$HOME\/\.elan" "\$\(cat lean\/lean-toolchain\)" "\$RUNNER_TEMP\/base\.lock"/);
   assert.doesNotMatch(advisory, /sh \.github\/scripts\/install-elan\.sh/);
 });
 
@@ -118,7 +157,7 @@ test('library-build.yml: hand start only, read-only, no action, no secret, the s
   // Both modes: the one locked compile step takes the empty mode's changed modules and the full mode's whole tree.
   assert.match(library, /if \[ "\$MODE" = full \]; then\n[\s\S]+?\n\s+set -- PEqualNP\n[\s\S]+?else\n\s+set --; while IFS= read -r m; do set -- "\$@" "\$m"; done < "\$W\/in\/modules\.txt"[\s\S]+?sh "\$W\/base\/\.github\/scripts\/lake-locked\.sh" build "\$@"/);
   assert.match(library, /sh "\$W\/base\/\.github\/scripts\/lake-locked\.sh" build "\$m"/, 'the sample compiles through lake-locked.sh');
-  assert.match(library, /sh "\$W\/base\/\.github\/scripts\/install-elan\.sh" "\$ELAN_VERSION" "\$ELAN_SHA256" "\$ELAN_HOME"/);
+  assert.match(library, /sh "\$W\/base\/\.github\/scripts\/install-elan\.sh" "\$ELAN_VERSION" "\$ELAN_SHA256" "\$ELAN_HOME" "\$\(cat "\$W\/base\/lean\/lean-toolchain"\)" "\$W\/base\/\.github\/base\.lock"/);
   // An empty mode takes ADDED library files only: a Defs path, the root, an outside path or a workflow never match.
   const re = (k) => new RegExp(library.match(new RegExp(`^\\s+${k}: '(.+)'$`, 'm'))[1]);
   for (const p of ['lean/PEqualNP/Library/X.lean', 'lean/PEqualNP/Library/Sub/X.lean']) assert.ok(re('LIB_PATH').test(p), p);
@@ -202,6 +241,7 @@ test('tests.yml: the checker job installs the same pinned elan through the scrip
   assert.doesNotMatch(tests, /^\s+(?:- )?uses:/m, 'uses an action');
   assert.doesNotMatch(tests, /secrets\./, 'names a secret');
   assert.match(tests, /^permissions:\n  contents: read\n/m);
-  assert.match(tests, /sh \.github\/scripts\/install-elan\.sh "\$ELAN_VERSION" "\$ELAN_SHA256" "\$ELAN_HOME"/);
+  assert.match(tests, /sh \.github\/scripts\/install-elan\.sh "\$ELAN_VERSION" "\$ELAN_SHA256" "\$ELAN_HOME" "\$\(cat lean\/lean-toolchain\)" \.github\/base\.lock/);
+  assert.match(tests, /bash \.github\/scripts\/base\.sh verify-packages lean \.github\/base\.lock/, 'the suite checks the pinned library');
   assert.match(tests, /PNP_CHECKER_SUITE=1 node --test tools\/check-lean\.test\.mjs/);
 });

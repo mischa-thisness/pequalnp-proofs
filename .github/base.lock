@@ -1,0 +1,16 @@
+# THE PINS OF THE LEAN TOOLCHAIN AND OF THE COMPILED LIBRARY (SEC-6). Read by .github/scripts/install-elan.sh and
+# .github/scripts/base.sh. Every line is one record, fields separated by one space; a line starting with # is a comment.
+# A pin is changed only in a reviewed patch, never by a workflow.
+#
+# toolchain <the line of lean/lean-toolchain> <sha256 of lean-<version>-linux.tar.zst of that Lean release>
+#   install-elan.sh downloads that one asset into an empty folder, compares its sha256 with this one BEFORE anything is
+#   extracted, and FAULTs on any other bytes or when lean/lean-toolchain names a toolchain that has no line here.
+#   To bump with lean/lean-toolchain: download the asset into an empty folder, `sha256sum` it (never run it), compare
+#   with the digest GitHub shows for the asset, and add the line in the same patch.
+toolchain leanprover/lean4:v4.36.0 2b7ab1ed8b92d2e6abfaf41344823b510064dbc9c0260cac73eb496ab2dea6eb
+#
+# packages <sha256 of lean/lake-manifest.json> <digest of the compiled library, base.sh packages>
+#   Checked by `base.sh verify-packages` after `lake exe cache get`, before the verifier or the
+#   definitions are built; any other library is a FAULT. To bump with lake-manifest.json: run `lake exe cache get` in
+#   lean/, then `bash .github/scripts/base.sh packages lean`, and add the line it prints.
+packages d0af863cde532caaef1b1bee0d63ec47100208e33e488309cb80abc88b8f1509 601361bebfbf163fe5929a77811dc7aaf1451411eb1c817db6aba0f368711ea2

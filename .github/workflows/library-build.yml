@@ -206,7 +206,7 @@ jobs:
         run: |
           set -eu
           export ELAN_HOME="$W/elan"
-          sh "$W/base/.github/scripts/install-elan.sh" "$ELAN_VERSION" "$ELAN_SHA256" "$ELAN_HOME" "$(cat "$W/base/lean/lean-toolchain")"
+          sh "$W/base/.github/scripts/install-elan.sh" "$ELAN_VERSION" "$ELAN_SHA256" "$ELAN_HOME" "$(cat "$W/base/lean/lean-toolchain")" "$W/base/.github/base.lock"
           cd "$W/base/lean"
           tc=$(dirname "$("$ELAN_HOME/bin/elan" which lake)")
           [ -x "$tc/lake" ] && [ -x "$tc/lean" ]
@@ -218,6 +218,10 @@ jobs:
           cd "$W/base/lean"
           export PATH="$TC_BIN:$PATH" PEQUALNP_REAL_LAKE="$TC_BIN/lake" PEQUALNP_HOME="$W/queue" LAKE_ARTIFACT_CACHE=false
           "$TC_BIN/lake" exe cache get
+          # THE PINNED LIBRARY (SEC-6, 2026-12): the compiled Mathlib and its dependencies, as the cache tool unpacked them,
+          # must be the ones .github/base.lock pins for lake-manifest.json, before anything is built on them or judged
+          # against them (.github/scripts/base.sh). Any other bytes are a FAULT.
+          bash "$W/base/.github/scripts/base.sh" verify-packages . "$W/base/.github/base.lock"
           # Base code only, before any changed byte is in the tree. Empty mode: Mathlib, the definitions and the base
           # modules the files import. Full mode: the judge (checklemma imports Lean alone, so no changed byte reaches it),
           # Mathlib, and the base definitions the new files import; the rest of the tree rests on the changed root and is
