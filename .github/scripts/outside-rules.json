@@ -7,7 +7,13 @@
     "superset of these. A change here changes what the runner refuses: it needs an owner's review (.github/CODEOWNERS).",
     "Every regular expression is written so JavaScript (flag u) and Python's re read it the same way: no \\s, \\w or \\b",
     "(their meaning differs between the two), ASCII classes, \\u escapes for every other character. Each entry of",
-    "forbidden is one alternative; a reader joins them with | in this order. Code points are hex strings, ranges inclusive."
+    "forbidden is one alternative; a reader joins them with | in this order. Code points are hex strings, ranges inclusive.",
+    "CHARACTERS (SEC-7). control_ranges: every C0 and C1 control but tab and the line end (CRLF is a line end; a lone CR is",
+    "refused). The invisible screen refuses every character of a general category in invisible_categories (format,",
+    "private use, surrogate, line and paragraph separator, unassigned) and every code point of invisible_ranges: the",
+    "direction marks and zero-width characters by number (the same in every Unicode version), the combining grapheme",
+    "joiner, the Hangul fillers, the Mongolian vowel separator and the tag and variation-selector block E0000-E0FFF, which",
+    "draw nothing on screen and so can carry text a reviewer does not see but an agent reading the file does."
   ],
   "max_bytes": 524288,
   "limit_options": ["maxRecDepth", "maxHeartbeats", "synthInstance.maxSize", "synthInstance.maxHeartbeats"],
@@ -39,8 +45,12 @@
     "set_option", "binder_predicate", "unif_hint", "unseal", "compile_inductive", "irreducible_def",
     "proof_wanted", "mk_iff_of_inductive_prop"
   ],
-  "control_ranges": [["0000", "0008"], ["000B", "001F"], ["007F", "007F"]],
-  "invisible_ranges": [["200B", "200F"], ["202A", "202E"], ["2060", "2069"], ["FEFF", "FEFF"]],
+  "control_ranges": [["0000", "0008"], ["000B", "001F"], ["007F", "009F"]],
+  "invisible_categories": ["Cf", "Co", "Cs", "Zl", "Zp", "Cn"],
+  "invisible_ranges": [
+    ["034F", "034F"], ["115F", "1160"], ["180E", "180E"], ["200B", "200F"], ["202A", "202E"], ["2060", "2069"],
+    ["3164", "3164"], ["FEFF", "FEFF"], ["FFA0", "FFA0"], ["E0000", "E0FFF"]
+  ],
   "statement_words": [
     "by", "by_elab", "run_tac", "run_cmd", "run_elab", "run_meta", "native_decide", "native", "unsafe", "implemented_by", "extern",
     "initialize", "builtin_initialize", "macro", "macro_rules", "syntax", "elab", "elab_rules", "notation", "notation3",

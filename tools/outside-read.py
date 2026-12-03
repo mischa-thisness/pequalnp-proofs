@@ -241,6 +241,13 @@ def m_pieces_hit(line):
     return any(COMMENT_ADDRESS.fullmatch(p) or L_REQUEST.fullmatch(p) for n in M_NAME.findall(line) for p in name_pieces(n))
 import unicodedata
 
+# INVISIBLE CHARACTERS (SEC-7): every character of these general categories (format, private use, surrogate, line and
+# paragraph separator, unassigned), and these code points that draw nothing: direction marks and zero-width characters,
+# the combining grapheme joiner, the Hangul fillers, the Mongolian vowel separator, the tag and variation-selector block.
+# They can carry text that a reviewer does not see and an agent reading the file does.
+INVISIBLE_CATS = ('Cf', 'Co', 'Cs', 'Zl', 'Zp', 'Cn')
+INVISIBLE_ALSO = re.compile('[͏ᅟᅠ᠎​-‏‪-‮⁠-⁩ㅤ﻿ﾠ\U000e0000-\U000e0fff]')
+
 def main(path):
     try:
         with open(path, 'rb') as source: raw = source.read()
@@ -256,7 +263,10 @@ def read_bytes(raw, all_flags):
     if re.search(rb'[\x00-\x08\x0b-\x1f\x7f]', raw): flags.append('control characters in the file')
     try: text = raw.decode('utf-8')
     except UnicodeDecodeError: print('FLAG: not UTF-8'); return 1
-    if re.search('[\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]', text): flags.append('invisible or direction-changing characters')
+    # SEC-7: the C1 controls too, and the invisible screen as a category test plus a denylist (the public guard's
+    # invisible_categories and invisible_ranges, .github/scripts/outside-rules.json; tools/outside-rules.test.py).
+    if re.search('[\x80-\x9f]', text) and 'control characters in the file' not in flags: flags.append('control characters in the file')
+    if INVISIBLE_ALSO.search(text) or any(unicodedata.category(c) in INVISIBLE_CATS for c in text): flags.append('invisible or direction-changing characters')
     # Letters that look like Latin ones (Cyrillic, Armenian, Cherokee, fullwidth): no proof here
     # needs them, and they can dress a command word as a name or a name as a command word.
     for no, line in enumerate(text.split('\n'), 1):

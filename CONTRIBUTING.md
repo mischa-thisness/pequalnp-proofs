@@ -9,7 +9,10 @@ request that breaks one of them is refused, and the reason is the only reply.
    second file.
 2. The file is the one the desk named for your gap. Its path has the form
    `lean/PEqualNP/Outside/L_<gap>.lean`, with lower case letters, digits and underscores only.
-3. It is a plain text file in UTF-8, at most 512 KiB. Not a link, not executable.
+3. It is a plain text file in UTF-8, at most 512 KiB. Not a link, not executable. No control
+   characters but tab and the line end, and no character that draws nothing on screen: format
+   and direction characters, private use, tag characters, line and paragraph separators, fillers
+   and unassigned code points (the list is `.github/scripts/outside-rules.json`).
 4. The gap must still be posted when the pull request is checked. If someone else's proof of
    the same gap was accepted earlier, the gap is closed.
 

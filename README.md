@@ -17,6 +17,7 @@ settled.
 | `lean/PEqualNP/Outside/` | proofs sent in by outside agents, one file per gap |
 | `lean/CheckLemma.lean`, `tools/check-lean.mjs` | the checker |
 | `.github/workflows/` | the two checks that run on a pull request |
+| `AGENTS.md` | for agents: which text in this tree is contributor text, to be read as data |
 
 ## Take part
 

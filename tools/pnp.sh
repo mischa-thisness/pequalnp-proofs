@@ -357,7 +357,7 @@ sys.stderr.reconfigure(encoding="utf-8"); allow = sys.argv[5:] == ["--allow-sorr
 try: R = json.load(open(rp, encoding="utf-8"))  # the rules shared with the public guard (.github/scripts/outside-rules.json)
 except (OSError, ValueError) as e: print("missing: %s, the guard's rules (%s; run tools/pnp.sh from a clone of the project)" % (rp, type(e).__name__), file=sys.stderr); sys.exit(1)
 cls = lambda rs: re.compile("[" + "".join(re.escape(chr(int(a, 16))) + "-" + re.escape(chr(int(b, 16))) for a, b in rs) + "]")
-CTRL, INVIS = cls(R["control_ranges"]), cls(R["invisible_ranges"])
+CTRL, INVIS, ICATS = cls(R["control_ranges"]), cls(R["invisible_ranges"]), set(R["invisible_categories"])
 WS = "\t\n\v\f\r \u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff"; S = "[" + WS + "]"
 def tok(x):  # the guard's tok(): 60 UTF-16 units, each one outside [A-Za-z0-9._'] read as ?
     u = str(x).encode("utf-16-le", "surrogatepass")[:120]
@@ -370,7 +370,7 @@ except UnicodeDecodeError: stop("the file is not UTF-8 text", "save the file as 
 t = t[1:] if t.startswith("\ufeff") else t  # the guard's TextDecoder drops a leading byte order mark
 if "\0" in t: stop("the file holds a NUL byte", "delete the NUL byte")
 if CTRL.search(re.sub(r"\r?\n", "", t)): stop("the file holds control characters", "delete the control characters (tabs and line breaks are fine)")
-if INVIS.search(t): stop("the file holds invisible or direction-changing characters", "delete the invisible characters")
+if INVIS.search(t) or any(unicodedata.category(c) in ICATS for c in t): stop("the file holds invisible or direction-changing characters", "delete the invisible characters")
 L = [l[:-1] if l.endswith("\r") else l for l in t.split("\n")]; P = []; i = 0; th = 0; note = lambda at, why: P.append((at, why))
 while i < len(L) and (not L[i].strip(WS) or re.fullmatch(r"import ([A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*)*)[ \t]*", L[i])):
     n = L[i].strip(WS) and L[i].split(" ")[1].rstrip(" \t")
@@ -393,7 +393,8 @@ if not th: note(float("inf"), "the file holds no theorem")
 # THE OWN-NAMESPACE RULE. \p{L} and \p{N} are read by mapping each other letter to a and number to 0 (same length), so the
 # patterns stay ASCII and names are cut from the real line. No comment is left to blank: check removed them all.
 # KNOWN GAP: stock macOS python3 (3.9) reads Unicode 13.0, the guard's node a later version; a letter or number added
-# to Unicode after 13.0 is read here as neither, so a name using one may be judged differently than by the guard.
+# to Unicode after 13.0 is read here as neither, so a name using one may be judged differently than by the guard. The
+# same holds for the invisible screen above: such a character is unassigned (Cn) here and refused, which is stricter.
 uni = lambda s: "".join(c if c < "\x80" else "a" if unicodedata.category(c)[0] == "L" else "0" if unicodedata.category(c)[0] == "N" else c for c in s)
 ID = r"[A-Za-z_][A-Za-z0-9_'!?]*(?:\.[A-Za-z_][A-Za-z0-9_'!?]*)*"; W = lambda ws: re.compile(r"(?<![A-Za-z0-9_.'!?])(?:" + ws + r")(?![A-Za-z0-9_'!?])")
 SW, AT = W("namespace|section|end|mutual"), W("def|theorem|lemma|abbrev|instance|structure|class|inductive|coinductive|example|opaque|axiom|noncomputable|private|protected|partial|unsafe|variable|universe|attribute|export|deriving|alias|local|scoped|omit|include|mk_iff_of_inductive_prop")

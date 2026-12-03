@@ -12,11 +12,13 @@ instead of drifting:
   - every --max-filesize of a workflow that fetches a proof file is the shared max_bytes.
 Offline; reads files only.
 """
-import contextlib, importlib.util, io, json, os, re, unittest
+import contextlib, importlib.util, io, json, os, re, unicodedata, unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
-with open(os.path.join(ROOT, '.github', 'scripts', 'outside-rules.json'), encoding='utf-8') as f: RULES = json.load(f)
+def read(path):
+    with open(path, encoding='utf-8') as f: return f.read()
+RULES = json.loads(read(os.path.join(ROOT, '.github', 'scripts', 'outside-rules.json')))
 GUARD_FORBIDDEN = re.compile('|'.join(RULES['forbidden']))
 
 def load_reader():
@@ -56,7 +58,7 @@ class Reader(unittest.TestCase):
 
     def test_size_limit_same(self):
         # Read from the source (a whole file at the limit takes the reader too long for a unit test).
-        src = open(os.path.join(HERE, 'outside-read.py'), encoding='utf-8').read()
+        src = read(os.path.join(HERE, 'outside-read.py'))
         m = re.findall(r"if len\(raw\) > ([0-9]+) \* ([0-9]+): flags\.append\('larger than 512 KiB'\)", src)
         self.assertEqual(len(m), 1, 'tools/outside-read.py has no single size check')
         self.assertEqual(int(m[0][0]) * int(m[0][1]), RULES['max_bytes'])
@@ -71,19 +73,31 @@ class Reader(unittest.TestCase):
             if c in (0x0a, 0x0d): continue  # line ends: CRLF is a line ending for both
             with self.subTest(code_point='U+%04X' % c):
                 self.assertIn('control characters in the file', reader_flags((body % chr(c)).encode('utf-8')))
+        # the categories: the reader tests at least the shared ones, and flags a character of each that UTF-8 can carry
+        self.assertLessEqual(set(RULES['invisible_categories']), set(RD.INVISIBLE_CATS))
+        samples = {'Cf': (0x00AD, 0x061C, 0x2064, 0xE0041), 'Co': (0xE000, 0xF0000), 'Zl': (0x2028,), 'Zp': (0x2029,), 'Cn': (0x0378, 0x10FFFF)}
+        for cat in RULES['invisible_categories']:
+            for c in samples.get(cat, ()):
+                self.assertEqual(unicodedata.category(chr(c)), cat)
+                with self.subTest(category=cat, code_point='U+%04X' % c):
+                    self.assertIn('invisible or direction-changing characters', reader_flags((body % chr(c)).encode('utf-8')))
+        # honest text is not flagged for it
+        honest = 'theorem PEqualNP.Outside.L_x_1 : ∀ n : ℕ, n + 0 = n := by\n  -- α → β, ⟨a, b⟩, \U0001d53d, a b\n  simp\n'
+        self.assertNotIn('invisible', reader_flags(honest.encode('utf-8')))
+        self.assertNotIn('control characters', reader_flags(honest.encode('utf-8')))
 
 class Copies(unittest.TestCase):
     def test_pnp_reads_the_rules(self):
         # tools/pnp.sh holds no copy of the lists: check, submit, next and value read the shared file.
-        src = open(os.path.join(HERE, 'pnp.sh'), encoding='utf-8').read()
+        src = read(os.path.join(HERE, 'pnp.sh'))
         for use in ('RULES="$ROOT/.github/scripts/outside-rules.json"', 'R["forbidden"]', 'R["raw_words"]', 'R["limit_options"]',
-                    'R["control_ranges"]', 'R["invisible_ranges"]', 'R["statement_words"]', 'R["value"]["token"]', '["max_bytes"]'):
+                    'R["control_ranges"]', 'R["invisible_ranges"]', 'R["invisible_categories"]', 'R["statement_words"]', 'R["value"]["token"]', '["max_bytes"]'):
             self.assertIn(use, src)
         for copy in ('simproc|builtin_', '"#eval #check', 'maxRecDepth|maxHeartbeats', '524288', '"@@VALUE@@"'):
             self.assertNotIn(copy, src, 'tools/pnp.sh holds its own copy of a shared rule again')
 
     def test_lean_statement_words(self):
-        src = open(os.path.join(ROOT, 'lean', 'CheckLemma.lean'), encoding='utf-8').read()
+        src = read(os.path.join(ROOT, 'lean', 'CheckLemma.lean'))
         m = re.search(r'def statementForbidden : List String :=\n((?:\s*\(?"[^"]*"(?: \+\+)?\)?.*\n)+)', src)
         self.assertIsNotNone(m, 'lean/CheckLemma.lean has no statementForbidden')
         words = ''.join(re.findall(r'"([^"]*)"', m.group(1))).split()
@@ -97,7 +111,7 @@ class Copies(unittest.TestCase):
         seen = 0
         for name in sorted(os.listdir(wf)):
             if not name.endswith('.yml'): continue
-            text = open(os.path.join(wf, name), encoding='utf-8').read()
+            text = read(os.path.join(wf, name))
             caps = re.findall(r'--max-filesize ([0-9]+) \\\n[^\n]*vnd\.github\.raw\+json', text)
             caps += re.findall(r'-le ([0-9]+) \] \|\| \{ echo "[^"]*512 KiB', text)
             for n in caps:

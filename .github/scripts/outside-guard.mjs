@@ -58,6 +58,7 @@ function loadRules() {
       && words(r.limit_options) && r.limit_options.every((o) => /^[A-Za-z][A-Za-z.]*$/.test(o))
       && words(r.forbidden) && words(r.raw_words) && words(r.statement_words)
       && ranges(r.control_ranges) && ranges(r.invisible_ranges)
+      && Array.isArray(r.invisible_categories) && r.invisible_categories.every((c) => ['Cf', 'Cn', 'Co', 'Cs', 'Zl', 'Zp'].includes(c))
       && typeof v?.token === 'string' && /^@@[A-Z]+@@$/.test(v.token)
       && Number.isInteger(v.max_holes) && v.max_holes >= 1
       // the value file names (VALUE_RE, V_FILE_RE) carry at most four digits
@@ -71,8 +72,9 @@ function loadRules() {
   }
 }
 export const RULES = loadRules();
-// A character class of the rules' inclusive code point ranges (hex strings), as \u{...} escapes.
-const rangeClass = (ranges) => new RegExp(`[${ranges.map(([a, b]) => `\\u{${a}}-\\u{${b}}`).join('')}]`, 'u');
+// A character class of the rules' general categories (\p{..}) and inclusive code point ranges (hex strings, \u{...}).
+const rangeClass = (ranges, categories = []) =>
+  new RegExp(`[${categories.map((c) => `\\p{${c}}`).join('')}${ranges.map(([a, b]) => `\\u{${a}}-\\u{${b}}`).join('')}]`, 'u');
 const LIMIT_OPTIONS = RULES.limit_options.map((o) => o.replaceAll('.', '\\.')).join('|');
 
 // An outside file: L_<gap>.lean (a proof or refutation) or R_<gap>_<n>.lean (a reduction).
@@ -427,7 +429,9 @@ const textOf = (bytes) => {
 };
 
 // Control, invisible and direction-changing characters stop the check first and alone, as a NUL
-// does: the workflow's quoting strips ASCII control characters only (red team, 2026-11-24).
+// does: the workflow's quoting strips ASCII control characters only (red team, 2026-11-24). The invisible screen is a
+// category test plus a denylist (SEC-7, outside-rules.json): tag characters, fillers and other code points that draw
+// nothing could otherwise carry text that GitHub and a reviewer do not show, but an agent reading the merged file does.
 const plainChars = (text) => {
   if (CONTROL.test(text.replace(/\r?\n/g, ''))) refuse('the file holds control characters');
   if (INVISIBLE.test(text)) refuse('the file holds invisible or direction-changing characters');
@@ -480,7 +484,7 @@ const sayWord = (w) => (RAW_WORDS.has(w) ? w : tok(w));
 const LIMIT = new RegExp(`set_option (${LIMIT_OPTIONS}) [0-9]+ in(?![A-Za-z0-9_])`, 'gu');
 // A limit option set for the whole file (no `in`), alone on its line.
 const LIMIT_ALONE = new RegExp(`^\\s*set_option (${LIMIT_OPTIONS}) [0-9]+\\s*$`, 'u');
-const INVISIBLE = rangeClass(RULES.invisible_ranges);
+const INVISIBLE = rangeClass(RULES.invisible_ranges, RULES.invisible_categories);
 const CONTROL = rangeClass(RULES.control_ranges);
 
 // THE % RULE (red team sign 91, 2026-11-24): a name written straight before % is a library term macro
