@@ -129,7 +129,9 @@ restore() {
   echo "base archive $k: sha256 $got (the recorded one), $bytes bytes"
   # Only its two folders, whatever else it named.
   mkdir -p "$W"
-  cat "$tmp"/base.tar.zst.* | zstd -q -dc | tar -C "$W" -xf - elan base/lean/.lake
+  # A failed extraction is a FAULT, never exit 2 (tar's own fatal code): the cold path would build on a half-written place.
+  cat "$tmp"/base.tar.zst.* | zstd -q -dc | tar -C "$W" -xf - elan base/lean/.lake \
+    || fault "the base archive could not be extracted (it matched its recorded sha256)"
   [ -x "$W/elan/bin/elan" ] && [ -d "$W/base/lean/.lake/packages" ] || fault "the base archive did not hold elan and the compiled library"
 }
 
