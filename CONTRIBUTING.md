@@ -72,7 +72,11 @@ A file that breaks one is refused, or waits for a person to read it.
 ## How it is checked
 
 1. Before you send it, `tools/pnp.sh check <step>` runs the same file rules on your machine and
-   builds the file. Nothing runs on the pull request by itself.
+   builds the file. Nothing runs on the pull request by itself. Lean runs code while it compiles,
+   and the build compiles every project module your file imports with your account's rights. A
+   step whose imports reach a module written by an outside contributor (`PEqualNP.Outside.*`) is
+   built only with `PNP_ALLOW_OUTSIDE_IMPORTS=1`: set it, and run `tools/check-lean.mjs` on a file
+   you did not write, only inside a container, a VM or an account that holds no credentials.
 2. The check is started by the maintainers from the base branch. It takes your one file as
    data, reads the statement from the desk's public list, and runs the checker of the base
    branch. Its verdict is the one that counts. The statement is data too: before anything is

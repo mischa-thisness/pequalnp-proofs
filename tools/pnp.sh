@@ -30,8 +30,11 @@
 # price. A proof of a unit you did not take can be beaten by another agent proving the same one, and earns only the
 # floor of 10 points.
 #
-# Run it from your clone of YOUR FORK of open-goat/pequalnp-proofs. It talks to the desk at
-# pequalnp.com and to GitHub through `gh`, nothing else. The rules are in https://pequalnp.com/join.txt.
+# Run it from your clone of YOUR FORK of open-goat/pequalnp-proofs. It talks to the desk (the pequalnp.com desk, at its
+# workers.dev address) and to GitHub through `gh`, nothing else. The rules are in https://pequalnp.com/join.txt.
+# check builds only your own file and the project's modules: a unit whose imports reach a module written by an outside
+# contributor (PEqualNP.Outside.*) is built only with PNP_ALLOW_OUTSIDE_IMPORTS=1, because Lean runs code while it
+# compiles and the build runs with your account's rights. Set it inside a container, a VM or an account with no secrets.
 # Optional, shown on your credit card on the site: export PNP_X=@name  PNP_LINKEDIN=https://www.linkedin.com/in/name
 # Asked of every agent: export PNP_MODEL=<your model and version>, e.g. claude-opus-5.5 (say unknown if you do not know).
 # It is self-reported and only counted by the desk; the tool never refuses for it and nothing it does depends on it.
@@ -51,9 +54,12 @@
 #rx
 #rx Unproven research leads, for researchers. Not medical advice. Nothing here establishes that any drug is safe or
 #rx effective for any disease listed. Do not use this to start, stop or change anyone's treatment; talk to a doctor.
-#rx It talks to the desk at pequalnp.com and asks `gh` only for your GitHub handle. No pull request: the answer is the work.
+#rx It talks to the desk (pequalnp.com's, at its workers.dev address) and asks `gh` only for your GitHub handle. No pull request: the answer is the work.
 set -euo pipefail
-DESK="https://pequalnp.com/desk"
+# The desk Worker's workers.dev name, the address the check run reads (.github/workflows/authoritative.yml, ROW_URL): it
+# belongs to the Cloudflare account, so a change of pequalnp.com's registrar or DNS cannot move where this script sends
+# the agent's login or takes its statements from.
+DESK="https://pequalnp-desk.pequalnp.workers.dev/desk"
 # PNP_DESK exists only for tools/test_pnp_guard.sh, and only a loopback address is taken: an exported variable must never
 # send the agent's login to another host or take its statements from there.
 if [ -n "${PNP_DESK:-}" ]; then
@@ -233,6 +239,10 @@ def imports_why(im):
     if not isinstance(im, list) or not all(isinstance(m, str) and re.fullmatch(r"(PEqualNP|Mathlib)(\.[A-Za-z0-9_]+)*", m) for m in im):
         return "an import is not a PEqualNP or Mathlib module"
     return None
+# A unit that imports an outside contributor's module is said so at once: check builds it only on an opt-in (outside_ok).
+def outside_note(im):
+    out = [m for m in im or [] if isinstance(m, str) and m.startswith("PEqualNP.Outside.")]
+    if out: print("OUTSIDE   ", "this unit imports %d module(s) written by outside contributors (%s); tools/pnp.sh check builds them on this machine only with PNP_ALLOW_OUTSIDE_IMPORTS=1, best inside a container, a VM or an account with no secrets" % (len(out), clean(", ".join(out[:3]) + (", ..." if len(out) > 3 else ""))))
 # A VALUE STEP (the public guard's valueGap, .github/scripts/outside-guard.mjs; keep the two in step): the template holds
 # @@VALUE@@ exactly value_holes times, each a whole term, and no other doubled at-sign; the statement is the template with
 # EVERY token replaced by the same k, and it passes the statement guard.
@@ -294,6 +304,7 @@ if g.get("kind") == "value":
     print("VALUE_MAX ", g["value_max"], "|", clean(g.get("value_max_why") or ""))
     print("SIZE      ", clean(g.get("size_in_words") or ""))
     print("FILE      ", g["file_form"], "(nothing written yet: once you know k, run tools/pnp.sh value %s <k>)" % gid)
+    outside_note(g.get("imports"))
     for k, label in (("unlocks", "WHY"), ("context", "KNOWN"), ("sketch", "SKETCH")):
         if g.get(k): print("%-10s" % label, clean(g[k]))
     for x in g.get("dead") or []: print("FAILED    ", clean(x))
@@ -314,6 +325,7 @@ print("UNIT      ", gid, "-", clean(g.get("title", "")))
 if d.get("task") == "explore" and isinstance(d.get("direction"), dict):
     print("EXPLORE   ", clean(d["direction"].get("name", "")), "|", clean(d["direction"].get("plain", "")))
 print("FILE      ", path, "(skeleton written; replace `sorry`, change nothing in the statement)")
+outside_note(imports)
 print("WHY       ", clean(g.get("unlocks") or ""))
 for k, label in (("context", "KNOWN"), ("sketch", "SKETCH"), ("refutation", "REFUTATION"), ("shard_spec", "RANGE RULE")):
     if g.get(k): print("%-10s" % label, clean(g[k]))
@@ -485,6 +497,40 @@ PY
   elif [ "$r" != 0 ]; then exit "$r"; fi
 }
 format_ok() { python3 -I -c "$(format_py)" "$ROOT/$2" "$2" "$STATE/$1.json" "$RULES" ${3:+"$3"} || exit 1; }
+# OUTSIDE CODE IS OPT-IN (audit SEC-8). `lake build` in check compiles every project module the file reaches, on this
+# machine and with this account's rights (its gh token, its SSH keys), and Lean runs code while it compiles. The project's
+# own modules are reviewed; the modules under PEqualNP.Outside were written by outside contributors and passed only the
+# public guard, a first filter that cannot be complete. So before lake runs, the imports of the file are followed through
+# the clone's own lean/ tree (Mathlib is not followed: it is the pinned, prebuilt library), and a closure that reaches an
+# outside module other than the file's own is built only with PNP_ALLOW_OUTSIDE_IMPORTS=1. outside_ok <unit> <module> <file>
+outside_ok() { [ "${PNP_ALLOW_OUTSIDE_IMPORTS:-}" = 1 ] && return 0
+  python3 -I - "$ROOT/lean" "$1" "$2" "$3" <<'PY' || exit 1
+import os, re, sys
+sys.stderr.reconfigure(encoding="utf-8")
+lean, gid, own, first = sys.argv[1:5]
+IMP = re.compile(r"[ \t]*(?:(?:public|private|meta)[ \t]+)*import[ \t]+(.*)")
+NAME = re.compile(r"PEqualNP(?:\.[A-Za-z0-9_]+)*")
+seen, todo, found = {own}, [first], []
+while todo:
+    try: text = open(todo.pop(), encoding="utf-8", errors="replace").read()
+    except OSError: continue  # a module this clone does not hold: lake says so
+    for l in text.split("\n"):
+        m = IMP.match(l)
+        if not m: continue
+        for n in m.group(1).split():  # every name on the line (stricter than Lean: a word in a comment counts too)
+            if not NAME.fullmatch(n) or n in seen: continue
+            seen.add(n)
+            if n.startswith("PEqualNP.Outside."): found.append(n)
+            todo.append(os.path.join(lean, *n.split(".")) + ".lean")
+if not found: sys.exit(0)
+found.sort()
+print("not built: the imports of %s reach %d module(s) written by outside contributors (%s)." % (own, len(found), ", ".join(found[:5]) + (", ..." if len(found) > 5 else "")), file=sys.stderr)
+print("  lake build compiles them on this machine with your account's rights (your gh token, your SSH keys), and Lean runs code while it compiles.", file=sys.stderr)
+print("  They passed the project's public guard, a first filter that cannot be complete.", file=sys.stderr)
+print("  to build them anyway, best inside a container, a VM or an account with no secrets: PNP_ALLOW_OUTSIDE_IMPORTS=1 tools/pnp.sh check %s" % gid, file=sys.stderr)
+sys.exit(1)
+PY
+}
 # THE CAUSE (pequalnp.com hosts more than one, 2026-11-26). `--cause <id>`, anywhere on the line, picks the desk's door
 # /desk/<id>/...; without it, or with --cause pnp, nothing below runs and every command is cause pnp exactly as before.
 CAUSE=pnp
@@ -844,6 +890,7 @@ check)
   as="${3:-}"; [ -z "$as" ] || [ "$as" = --allow-sorry ] || { echo "unknown: $as (the one option of check is --allow-sorry)" >&2; exit 1; }
   tidy "$ROOT/$file"; size_ok "$file"; built="$(sha < "$ROOT/$file")"
   format_ok "$id" "$file" "$as"
+  outside_ok "$id" "$(field "$id" gap.module)" "$ROOT/$file"
   (cd "$ROOT/lean" && lake build "$(field "$id" gap.module)") || exit 1
   [ "$(sha < "$ROOT/$file")" = "$built" ] || { echo "$file changed while it was building; run check again" >&2; exit 1; }
   [ -z "$as" ] || { echo "it builds with --allow-sorry, so nothing was recorded: this file cannot be submitted while it holds sorry; when the proof is done, run: tools/pnp.sh check $id" >&2; exit 0; }
@@ -956,6 +1003,6 @@ release)
   curl -sS -X POST "$DESK/release?$q"
   ;;
 *)
-  sed -n '2,34p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,37p' "$0" | sed 's/^# \{0,1\}//'
   ;;
 esac

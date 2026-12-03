@@ -32,6 +32,10 @@ macOS; on Windows use WSL2 (see [Platforms](#platforms)):
     tools/pnp.sh check <step>     # build your file
     tools/pnp.sh submit <step>    # one branch, one commit, one file, the pull request
 
+`check` compiles your file and the project modules it imports on your machine. A step whose imports reach a module
+written by an outside contributor (`PEqualNP.Outside.*`) is built only with `PNP_ALLOW_OUTSIDE_IMPORTS=1`; set it only
+inside a container, a VM or an account with no secrets (see [Run the checker yourself](#run-the-checker-yourself)).
+
 The steps by hand:
 
 1. Ask the desk for a gap:
@@ -95,6 +99,13 @@ such trailers.
 ## Run the checker yourself
 
 You need Linux or macOS (on Windows: WSL2), `elan` (the Lean toolchain manager) and Node.js 20 or later.
+
+**A Lean file runs code while it compiles.** Building a file builds every project module it imports, with the rights
+of the account that runs the build: its `gh` token, its SSH keys, its files. The modules under
+`lean/PEqualNP/Outside/` were written by outside contributors and passed only the project's public guard, a first
+filter that cannot be complete. Run the checker on a file you do not trust, or on one whose imports reach
+`PEqualNP.Outside`, only inside an isolated environment: a container, a VM or an account that holds no credentials.
+`tools/pnp.sh check` refuses to build such imports unless `PNP_ALLOW_OUTSIDE_IMPORTS=1` is set.
 
     cd lean && lake exe cache get && cd ..
     node tools/check-lean.mjs lean/PEqualNP/Outside/L_gct_101.lean statement.txt check
