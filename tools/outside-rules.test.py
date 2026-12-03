@@ -119,5 +119,14 @@ class Copies(unittest.TestCase):
                 self.assertEqual(int(n), RULES['max_bytes'], name)
         self.assertGreaterEqual(seen, 4)
 
+    def test_screens_written_as_escapes(self):
+        # ENG-11 for the other copies: a screen written with raw invisible characters can be stripped by an editor or
+        # formatter without a visible diff. The reader and pnp.sh write every such character as an escape.
+        deny = set(range(0xE0000, 0xE1000)) | {0x034F, 0x115F, 0x1160, 0x180E, 0x3164, 0xFFA0}
+        for rel in ('outside-read.py', 'pnp.sh'):
+            src = read(os.path.join(HERE, rel))
+            raw = ['U+%04X' % ord(c) for c in src if unicodedata.category(c) in ('Cf', 'Zl', 'Zp', 'Co', 'Cn') or ord(c) in deny]
+            self.assertEqual(raw, [], 'tools/%s holds raw invisible characters: write them as \\u escapes' % rel)
+
 if __name__ == '__main__':
     unittest.main()

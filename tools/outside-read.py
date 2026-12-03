@@ -246,7 +246,7 @@ import unicodedata
 # the combining grapheme joiner, the Hangul fillers, the Mongolian vowel separator, the tag and variation-selector block.
 # They can carry text that a reviewer does not see and an agent reading the file does.
 INVISIBLE_CATS = ('Cf', 'Co', 'Cs', 'Zl', 'Zp', 'Cn')
-INVISIBLE_ALSO = re.compile('[͏ᅟᅠ᠎​-‏‪-‮⁠-⁩ㅤ﻿ﾠ\U000e0000-\U000e0fff]')
+INVISIBLE_ALSO = re.compile('[\u034f\u115f\u1160\u180e\u200b-\u200f\u202a-\u202e\u2060-\u2069\u3164\ufeff\uffa0\U000e0000-\U000e0fff]')
 
 def main(path):
     try:
