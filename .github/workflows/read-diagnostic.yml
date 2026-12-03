@@ -1,5 +1,12 @@
 # Manual read diagnostics. The default and the v2 rehearsal use only team fixtures.
 # Private replay requires the reviewed receipt commitment in the pinned publisher.
+#
+# NOT THE SECURITY BOUNDARY (SEC-13): the `if:` conditions below (vars, ref, tag, run_number) and the identity checks in
+# tools/read-col0-v3.py are text of the workflow at the DISPATCHED ref. Anyone who can push a branch or tag and start
+# this workflow can run a copy without them. What keeps the COL0_* secrets from such a copy is only the settings of the
+# environments col0-v3-count-private and col0-v2-private: a deployment policy limited to main and the protected
+# col0-v3-count-* tags, with required reviewers, plus a tag ruleset that lets only owners create or move those tags.
+# Keep those settings in place; never move a COL0_* secret to repository or organization level.
 name: read-diagnostic
 
 on:
