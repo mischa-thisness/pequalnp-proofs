@@ -1,0 +1,160 @@
+# THE PREBUILT BASE (PERF-3, 2026-12). Every check run used to start cold: elan and the Lean toolchain, the git
+# dependencies and the Mathlib cache (`lake exe cache get`), a replay of every Mathlib module, the definitions root and
+# the verifier, none of which depends on the pull request. This workflow builds all of that ONCE, on main, from main's
+# own files, and publishes it as one archive (release base-<key>, zstd, in parts below 2 GiB):
+#   /opt/pnp/elan                the pinned elan and the pinned toolchain (install-elan.sh, sha256-checked)
+#   /opt/pnp/base/lean/.lake     the git dependencies, the compiled library (checked against its pinned digest), the
+#                                hash files of the Mathlib replay, the definitions root and the checklemma binary
+# <key> is the sha256 of what the archive is built from (.github/scripts/base.sh key): the pins, lean-toolchain,
+# lake-manifest.json, lakefile.toml, CheckLemma.lean and the definitions root. authoritative.yml and library-build.yml
+# compute the key of their own base tree and restore the archive ONLY when .github/base.lock records a line for that key
+# and the downloaded bytes have that line's sha256 and size; otherwise they take the cold path, as before.
+#
+# WHO TRUSTS WHAT. The archive is built from main by this workflow alone, from base code only: the folder of outside
+# proofs is not checked out, nothing outside-written is compiled, and the build is checked for it. Its sha256 becomes
+# trusted only when a maintainer adds the printed `archive` line to .github/base.lock in a reviewed patch: a release
+# asset can be replaced by anyone who can write releases, a line of base.lock cannot be changed without review. The
+# hostile step of a check run never writes the archive, so the isolation model is unchanged.
+#
+# WHEN IT RUNS. By hand (workflow_dispatch) from main, after any change to the files above. On a push to main that
+# touches them it runs only when the repository variable PNP_BASE_ON_PUSH is `on` (opt-in, so a fork or a quiet
+# repository never spends a build it did not ask for). A key whose archive is already recorded builds nothing.
+#
+# It writes one thing: the release base-<key> (contents: write). No secret, no third-party action.
+name: base
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'lean/lean-toolchain'
+      - 'lean/lake-manifest.json'
+      - 'lean/lakefile.toml'
+      - 'lean/CheckLemma.lean'
+      - 'lean/PEqualNP/Defs.lean'
+      - 'lean/PEqualNP/Defs/**'
+      - '.github/base.lock'
+      - '.github/scripts/base.sh'
+      - '.github/scripts/install-elan.sh'
+      - '.github/workflows/base.yml'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: base
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: github.event_name == 'workflow_dispatch' || vars.PNP_BASE_ON_PUSH == 'on'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+      # The same path as the check workflows: Lake's traces and the toolchain are restored where they were built.
+      W: /opt/pnp
+      # THE PINNED ELAN: the same two lines as authoritative.yml (install-elan.test.mjs keeps them equal).
+      ELAN_VERSION: v4.4.0
+      ELAN_SHA256: 0e8250aa2be86c7af929ade68db617af9edc8b9ccf6eaf5ece228250d0d032e2
+    steps:
+      - name: Refuse a run from another branch
+        run: |
+          set -eu
+          [ "$GITHUB_REF" = "refs/heads/$DEFAULT_BRANCH" ] || { echo "REFUSED: start this run from $DEFAULT_BRANCH"; exit 1; }
+          sudo mkdir -p "$W" && sudo chown "$(id -u):$(id -g)" "$W"
+
+      - name: Check out main without the outside files (plain git, no stored credentials)
+        run: |
+          set -eu
+          git init -q "$W/base"
+          git -C "$W/base" remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          git -C "$W/base" config remote.origin.promisor true
+          git -C "$W/base" config remote.origin.partialclonefilter blob:none
+          git -C "$W/base" sparse-checkout set --no-cone '/*' '!/lean/PEqualNP/Outside/*'
+          git -C "$W/base" fetch -q --no-tags --filter=blob:none --depth 1 origin "$GITHUB_SHA"
+          git -C "$W/base" checkout -q --detach FETCH_HEAD
+          [ "$(git -C "$W/base" rev-parse HEAD)" = "$GITHUB_SHA" ]
+          [ -z "$(find "$W/base/lean/PEqualNP/Outside" -name '*.lean' -print -quit 2>/dev/null)" ] || { echo "FAULT: outside files were checked out"; exit 1; }
+          echo "main: $GITHUB_SHA"
+
+      - name: The key, and nothing to build when its archive is recorded
+        run: |
+          set -eu
+          k=$(bash "$W/base/.github/scripts/base.sh" key "$W/base" "$ELAN_VERSION") || { printf '%s\n' "$k"; exit 1; }
+          echo "key: $k"
+          echo "KEY=$k" >> "$GITHUB_ENV"
+          if grep -q "^archive $k " "$W/base/.github/base.lock"; then
+            echo "the archive of this key is already recorded in .github/base.lock; nothing to build"
+            echo "SKIP=yes" >> "$GITHUB_ENV"
+          fi
+
+      - name: Room on the disk
+        if: env.SKIP != 'yes'
+        run: |
+          set -eu
+          # The toolchain, the library and the archive need about 20 GB; toolsets this run never uses are removed.
+          sudo rm -rf /usr/local/lib/android /opt/ghc /usr/local/.ghcup /usr/share/swift /opt/hostedtoolcache/CodeQL
+          df -m / /mnt 2>/dev/null || true
+
+      - name: Install the pinned toolchain, fetch the library and check it against its pin
+        if: env.SKIP != 'yes'
+        run: |
+          set -eu
+          export ELAN_HOME="$W/elan"
+          sh "$W/base/.github/scripts/install-elan.sh" "$ELAN_VERSION" "$ELAN_SHA256" "$ELAN_HOME" "$(cat "$W/base/lean/lean-toolchain")" "$W/base/.github/base.lock"
+          cd "$W/base/lean"
+          tc=$(dirname "$("$ELAN_HOME/bin/elan" which lake)")
+          [ -x "$tc/lake" ] && [ -x "$tc/lean" ]
+          echo "TC_BIN=$tc" >> "$GITHUB_ENV"
+          export PATH="$tc:$PATH" PEQUALNP_REAL_LAKE="$tc/lake" PEQUALNP_HOME="$W/queue" LAKE_ARTIFACT_CACHE=false
+          "$tc/lake" exe cache get
+          bash "$W/base/.github/scripts/base.sh" verify-packages . "$W/base/.github/base.lock"
+
+      - name: Build the verifier and the definitions root, and replay Mathlib (as the check workflows' base build)
+        if: env.SKIP != 'yes'
+        run: |
+          set -eu
+          cd "$W/base/lean"
+          export PATH="$TC_BIN:$PATH" PEQUALNP_REAL_LAKE="$TC_BIN/lake" PEQUALNP_HOME="$W/queue" LAKE_ARTIFACT_CACHE=false
+          # The same targets as authoritative.yml's base build without the gap's imports: Lake writes the hash files of
+          # the Mathlib replay here, so a restored check run finds them. The outside folder is not in this tree.
+          [ ! -e PEqualNP/Outside ] || [ -z "$(find PEqualNP/Outside -name '*.lean' -print -quit)" ] || { echo "FAULT: outside files are in the tree"; exit 1; }
+          ../tools/bin/lake build checklemma +Mathlib +PEqualNP.Defs
+          if [ -n "$(find .lake/build/lib/lean/PEqualNP/Outside .lake/build/ir/PEqualNP/Outside -type f 2>/dev/null | head -n 1)" ]; then
+            echo "FAULT: the base build built an outside-written module"; exit 1
+          fi
+          # The library is still the pinned one after the build.
+          bash "$W/base/.github/scripts/base.sh" verify-packages . "$W/base/.github/base.lock"
+
+      - name: Pack and publish the archive as the release base-<key>
+        if: env.SKIP != 'yes'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          # The parts go to the emptier disk.
+          out="$RUNNER_TEMP/base-archive"
+          if [ -d /mnt ] && sudo mkdir -p /mnt/pnp-base && sudo chown "$(id -u):$(id -g)" /mnt/pnp-base; then out=/mnt/pnp-base; fi
+          bash "$W/base/.github/scripts/base.sh" pack "$W" "$out" "$KEY" | tee "$RUNNER_TEMP/pack.out"
+          line=$(tail -n 1 "$RUNNER_TEMP/pack.out")
+          printf '%s' "$line" | grep -Eqx "archive $KEY [0-9a-f]{64} [1-9][0-9]*" || { echo "FAULT: the archive was not packed"; exit 1; }
+          # A published archive is never replaced: its line may already be under review.
+          if gh release view "base-$KEY" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "FAULT: the release base-$KEY already exists; it is never replaced. If its line is not in .github/base.lock, delete the release by hand and run again."; exit 1
+          fi
+          gh release create "base-$KEY" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease \
+            --title "Prebuilt base $KEY" \
+            --notes "Built by the base workflow from $GITHUB_SHA (run $GITHUB_RUN_ID). Trusted only once .github/base.lock holds the line: $line" \
+            "$out"/base.tar.zst.*
+          {
+            echo "### The prebuilt base of key $KEY"
+            echo
+            echo "Built from \`$GITHUB_SHA\`, published as the release \`base-$KEY\`. Check runs use it only after this line is added to \`.github/base.lock\` in a reviewed patch:"
+            echo
+            echo '```'
+            echo "$line"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "record this line in .github/base.lock: $line"

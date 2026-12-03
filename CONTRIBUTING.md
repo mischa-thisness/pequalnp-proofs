@@ -112,6 +112,19 @@ A change to `lean/CheckLemma.lean` or `tools/check-lean.mjs` that changes what i
 comes with a fixture for it (a module under `lean/CheckerSuite/`, a row in the table, and an import in
 `lean/CheckerSuite.lean` when it compiles).
 
+### The Lean pins and the prebuilt base (maintainers)
+
+`.github/base.lock` pins what the check runs trust before any proof is judged: the sha256 of the Lean toolchain
+asset that `lean/lean-toolchain` names, and the digest of the compiled Mathlib that `lake exe cache get` unpacks for
+`lean/lake-manifest.json` (`.github/scripts/base.sh verify-packages`; any other bytes are a `FAULT`). A change to
+either pinned file carries its new line in the same patch; the header of `base.lock` says how to compute each one.
+
+The base workflow (`.github/workflows/base.yml`, started by hand from `main`, or on a push to `main` when the
+repository variable `PNP_BASE_ON_PUSH` is `on`) builds the toolchain, the library, the definitions root and the
+verifier once and publishes them as the release `base-<key>`. It prints one `archive` line. Check runs restore that
+archive instead of starting cold only once the line is in `base.lock` (a reviewed patch) and the downloaded bytes
+match it; until then, and whenever the key changes, they take the cold path as before.
+
 ## Words
 
 A lemma here is "checked". Please do not describe a proof in any other terms in this

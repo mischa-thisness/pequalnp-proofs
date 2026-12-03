@@ -136,7 +136,8 @@ jobs:
 
       - name: Read the pull request through the API and refuse anything but one added proof file
         env:
-          # The credential of this run, read only, given to this step and the next one alone.
+          # The credential of this run, read only, given to this step and the next one alone (and to the toolchain
+          # step, for the download of the prebuilt base; all of them run before any outside code).
           GH_TOKEN: ${{ github.token }}
         run: |
           set -eu
@@ -270,14 +271,29 @@ jobs:
           done < "$W/in/outside-sources.txt"
 
       - name: Install the pinned Lean toolchain
+        env:
+          # Read-only, for the download of the prebuilt base (a release of this repository) alone.
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -eu
           export ELAN_HOME="$W/elan"
-          # INSTALLER PIN (red team ruling): elan of a named release, its sha256 checked before anything of it
+          # THE PREBUILT BASE (PERF-3, 2026-12): the archive the base workflow built on main for this tree's key (elan, the
+          # toolchain, the compiled library, the Mathlib replay, the definitions root and the verifier), restored ONLY when
+          # .github/base.lock records the key and the downloaded bytes have its sha256 and size (.github/scripts/base.sh). No
+          # recorded archive, or no download: the cold path below, as before. Other bytes: a FAULT, nothing extracted.
+          # THE COLD PATH. INSTALLER PIN (red team ruling): elan of a named release, its sha256 checked before anything of it
           # is extracted or run; any other bytes are a FAULT (.github/scripts/install-elan.sh, which also retries a
           # failed download: about one run in ten failed on it for twelve minutes on 2026-11-25). The Lean toolchain is
           # pinned the same way, by the sha256 that .github/base.lock records for lean/lean-toolchain (SEC-6).
-          sh "$W/base/.github/scripts/install-elan.sh" "$ELAN_VERSION" "$ELAN_SHA256" "$ELAN_HOME" "$(cat "$W/base/lean/lean-toolchain")" "$W/base/.github/base.lock"
+          k=$(bash "$W/base/.github/scripts/base.sh" key "$W/base" "$ELAN_VERSION") || { printf '%s\n' "$k"; exit 1; }
+          set +e; bash "$W/base/.github/scripts/base.sh" restore "$W" "$W/base/.github/base.lock" "$k" "$GITHUB_REPOSITORY"; rc=$?; set -e
+          case "$rc" in
+            0) echo "BASE_RESTORED=yes" >> "$GITHUB_ENV" ;;
+            2) echo "BASE_RESTORED=no" >> "$GITHUB_ENV"
+               sh "$W/base/.github/scripts/install-elan.sh" "$ELAN_VERSION" "$ELAN_SHA256" "$ELAN_HOME" "$(cat "$W/base/lean/lean-toolchain")" "$W/base/.github/base.lock"
+               ;;
+            *) exit 1 ;;
+          esac
           cd "$W/base/lean"
           # The real binaries of the pinned toolchain, so the check does not depend on a launcher.
           tc=$(dirname "$("$ELAN_HOME/bin/elan" which lake)")
@@ -289,7 +305,8 @@ jobs:
           set -eu
           cd "$W/base/lean"
           export PATH="$TC_BIN:$PATH" PEQUALNP_REAL_LAKE="$TC_BIN/lake" PEQUALNP_HOME="$W/queue" LAKE_ARTIFACT_CACHE=false
-          "$TC_BIN/lake" exe cache get
+          # The prebuilt library comes from the cache, unless the prebuilt base brought it (PERF-3); either way it is checked.
+          [ "$BASE_RESTORED" = yes ] || "$TC_BIN/lake" exe cache get
           # THE PINNED LIBRARY (SEC-6, 2026-12): the compiled Mathlib and its dependencies, as the cache tool unpacked them,
           # must be the ones .github/base.lock pins for lake-manifest.json, before anything is built on them or judged
           # against them (.github/scripts/base.sh). Any other bytes are a FAULT.
