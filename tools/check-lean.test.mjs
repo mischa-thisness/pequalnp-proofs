@@ -42,6 +42,8 @@ const FIXTURES = [
   ['Redeclares', 'check', '2 + 2 = 4', 'redeclares'],
   ['RedeclaresTheorem', 'check', '2 + 2 = 4', 'redeclares'],
   ['Universe', 'check', '∀ (α : Type) (a : α), a = a', 'statement'],
+  ['StatementTactic', 'check', '(by exact 2 + 2 = 4)', 'statement'],
+  ['StatementElab', 'check', 'by_elab pure (Lean.mkConst ``True)', 'statement'],
   ['ReduceOne', 'reduce', S, 'reduce-shape'],
   ['ReduceFive', 'reduce', S, 'reduce-shape'],
   ['ReduceDependent', 'reduce', S, 'reduce-shape'],

@@ -115,6 +115,51 @@ def sameTheorem (c l : ConstantInfo) : Bool :=
   | .thmInfo c, .thmInfo l => c.levelParams == l.levelParams && c.type == l.type
   | _, _ => false
 
+/-! ## The recorded statement is data, never code (SEC-1).
+
+Lean runs code while it elaborates: a `by` block runs tactics (and `run_tac` any `TacticM`
+code), `by_elab` runs any `TermElabM` code, a `name%` elaborator runs whatever it was written to.
+The statement comes from the desk, and this process prints ACCEPTED, so the statement must not be
+able to run anything of its own. The guards before the build (`statementWhy` in
+.github/scripts/outside-guard.mjs, `why` in tools/pnp.sh) refuse such text; this screen applies
+the same rule again to the PARSED statement, before it is elaborated, so a statement that reaches
+the verifier by any other path is refused too. It is a deny-list on the syntax tree, not a list of
+the term forms allowed: the pinned library's notations are open-ended, and every form a posted
+statement uses today must keep elaborating. Refused: a tactic block or `by_elab`; any atom or
+identifier part that is one of the guard's forbidden words; a `name%` elaborator; a string,
+character, name or interpolated-string literal; a quotation or an antiquotation; `#` forms, `@[`,
+and `«»` identifiers. -/
+
+/-- The words the statement guards refuse (`STATEMENT_FORBIDDEN` in outside-guard.mjs, `FORBIDDEN`
+in tools/pnp.sh). -/
+def statementForbidden : List String :=
+  ("by by_elab run_tac run_cmd run_elab run_meta native_decide native unsafe implemented_by extern initialize builtin_initialize " ++
+   "macro macro_rules syntax elab elab_rules notation notation3 infix infixl infixr prefix postfix def theorem lemma example abbrev instance axiom opaque " ++
+   "structure class inductive attribute set_option open import namespace section end mutual deriving simproc dsimproc termination_by decreasing_by " ++
+   "Lean IO EIO BaseIO System reduceBool reduceNat ofReduceBool ofReduceNat evalExpr unsafeIO unsafeBaseIO unsafeEIO unsafeCast").splitOn " "
+
+/-- Node kinds a statement may not hold: code blocks and literals that carry text. -/
+def statementForbiddenKinds : List SyntaxNodeKind :=
+  [`Lean.Parser.Term.byTactic, `Lean.byElab, strLitKind, charLitKind, nameLitKind, interpolatedStrKind]
+
+/-- Why the parsed statement is not plain data, or `none`. -/
+partial def statementSyntaxWhy : Syntax → Option String
+  | .missing => none
+  | .atom _ v =>
+    if statementForbidden.contains v then some s!"the keyword `{v}`"
+    else if v.startsWith "#" || v.startsWith "@[" || v.any (fun c => c == '`' || c == '$' || c == '"' || c == '«' || c == '»') then
+      some s!"the token `{v}`"
+    else if v.length > 1 && v.endsWith "%" then some s!"the term elaborator `{v}`"
+    else none
+  | .ident _ raw n _ =>
+    if raw.toString.any (fun c => c == '«' || c == '»' || c == '`') then some s!"the escaped identifier `{raw}`"
+    else match n.components.find? (fun c => statementForbidden.contains c.toString) with
+      | some c => some s!"the identifier `{n}`, whose part `{c}` the statement guard refuses"
+      | none => none
+  | .node _ k args =>
+    if statementForbiddenKinds.contains k then some s!"a {k} node"
+    else args.findSome? statementSyntaxWhy
+
 /-! ## The kind `reduce`: the runner side of the decomposition door.
 
 A reduction file holds one theorem `M : T1 → ... → Tk → S`, 2 ≤ k ≤ 4, non-dependent arrows, `S`
@@ -550,7 +595,10 @@ unsafe def run (modStr stmtPath kind : String) : IO UInt32 := do
   -- else of this project.
   match Parser.runParserCategory stmtEnv `term stmt "<recorded statement>" with
   | .error e => return ← reject "statement" s!"the recorded statement is not one Lean term: {e}"
-  | .ok _ => pure ()
+  | .ok stx =>
+    -- Data, never code: nothing in the statement may run while it is elaborated (SEC-1).
+    if let some why := statementSyntaxWhy stx then
+      return ← reject "statement" s!"the recorded statement holds {why}; a statement is plain data and nothing in it may run code or carry text. Nothing was elaborated"
   let src := "set_option autoImplicit false\ntheorem PEqualNPChecker.recorded :\n(\n" ++ stmt ++ "\n) := sorry\n"
   let (stmtEnv', msgs) ← Elab.process src stmtEnv {} (fileName := "<recorded statement>")
   if msgs.hasErrors then

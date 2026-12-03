@@ -241,6 +241,44 @@ export function checkClaims(v, file) {
   });
 }
 
+// THE STATEMENT GUARD, on the runner (SEC-1, 2026-12). The statement is fetched from the desk and handed to the verifier,
+// which elaborates it in the process that prints ACCEPTED; Lean runs code while it elaborates (`by`, `by_elab`, `run_tac`,
+// `name%` elaborators), so the desk's text is never trusted to be plain. The rule is tools/pnp.sh's `why` (and the
+// desk's statementWhy), word for word: keep the three in step (outside-guard.test.mjs compares the word lists). A
+// statement is written only when it is plainly ONE TERM: brackets nest and close; none of # " ` $ « » or a control or
+// format character; no comment, no @[, no character literal; no tactic block and no word that starts a command or runs
+// code. Returns null when the statement passes, else the reason.
+export const STATEMENT_FORBIDDEN = new Set(('by by_elab run_tac run_cmd run_elab run_meta native_decide native unsafe implemented_by extern initialize builtin_initialize '
+  + 'macro macro_rules syntax elab elab_rules notation notation3 infix infixl infixr prefix postfix def theorem lemma example abbrev instance axiom opaque '
+  + 'structure class inductive attribute set_option open import namespace section end mutual deriving simproc dsimproc termination_by decreasing_by '
+  + 'Lean IO EIO BaseIO System reduceBool reduceNat ofReduceBool ofReduceNat evalExpr unsafeIO unsafeBaseIO unsafeEIO unsafeCast').split(' '));
+const STATEMENT_CLOSE = { '(': ')', '[': ']', '{': '}', '⟨': '⟩', '⦃': '⦄', '⟦': '⟧', '‹': '›' };
+const STATEMENT_CONTROL_RE = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Co}]/u;
+export function statementWhy(s) {
+  if (typeof s !== 'string' || !s.trim() || [...s].length > 20000) return 'empty or longer than 20000 characters';
+  const flat = s.replaceAll('\n', ' ');
+  if (/[#"`$«»]/.test(flat)) return 'contains one of # " ` $ « »';
+  if (STATEMENT_CONTROL_RE.test(flat)) return 'contains a control or format character';
+  if (/--|\/-|-\/|@\[/.test(flat)) return 'contains a comment or an attribute';
+  const cs = [...flat];
+  for (let i = 0; i < cs.length; i += 1) {
+    if (cs[i] === "'" && (i === 0 || !/^[\p{L}\p{N}_'!?]$/u.test(cs[i - 1]))) return 'contains a character literal';
+  }
+  const closers = new Set(Object.values(STATEMENT_CLOSE)), stack = [];
+  for (const c of cs) {
+    if (c in STATEMENT_CLOSE) stack.push(STATEMENT_CLOSE[c]);
+    else if (closers.has(c) && (!stack.length || stack.pop() !== c)) return 'brackets do not nest';
+  }
+  if (stack.length) return 'brackets do not close';
+  for (const [w] of flat.matchAll(/[A-Za-z_][A-Za-z0-9_'!?]*/g)) if (STATEMENT_FORBIDDEN.has(w)) return `contains the word ${w}`;
+  if (/[A-Za-z0-9_]%/.test(flat)) return 'contains a term elaborator (name%)';
+  return null;
+}
+const checkStatement = (id, s) => {
+  const why = statementWhy(s);
+  if (why) refuse(`the statement of gap ${id} is not plainly a Lean term (${why}); nothing is built from it. Ask the desk for another step`);
+};
+
 // The gap as the desk posts it. Its file must be the file of the pull request; for a reduction,
 // the pull request's file is R_<the gap's L_ name without L_>_<n>.lean. `want` is the run's kind
 // (undefined: none given, so the desk's kind stands and an R_ file is refused).
@@ -274,6 +312,7 @@ export function checkGap(gaps, pick, file, want) {
     if (!n || file !== `lean/PEqualNP/Outside/R_${g.file.slice('lean/PEqualNP/Outside/L_'.length, -'.lean'.length)}_${n}.lean`) refuse(`${file} is not a reduction file of gap ${g.id} (that would be ${g.file.replace('/L_', '/R_').replace(/\.lean$/, '_<n>.lean')})`);
   } else if (g.file !== file) refuse(`the file of gap ${g.id} is not the file of this pull request`);
   if (typeof g.statement !== 'string' || !g.statement.trim() || g.statement.includes('\0')) refuse(`gap ${g.id} has no statement`);
+  checkStatement(g.id, g.statement);
   const imports = g.imports ?? [];
   if (!Array.isArray(imports) || !imports.every((m) => typeof m === 'string' && MODULE_RE.test(m))) refuse(`gap ${g.id} lists a malformed import`);
   // A step the desk posts as a REFUTATION is judged with the checker's refute kind: the file's
@@ -326,6 +365,7 @@ export function valueGap(g, file, want) {
   }
   const statement = parts.join(k);
   if (!statement.trim() || statement.includes('@@')) refuse(`gap ${g.id} has no statement at value ${k}`);
+  checkStatement(g.id, statement);
   const imports = g.imports ?? [];
   if (!Array.isArray(imports) || !imports.every((m) => typeof m === 'string' && MODULE_RE.test(m))) refuse(`gap ${g.id} lists a malformed import`);
   return { id: g.id, statement, imports, kind: 'check', value: Number(k) };

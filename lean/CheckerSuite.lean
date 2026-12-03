@@ -22,6 +22,8 @@ import CheckerSuite.ReduceSelf
 import CheckerSuite.ReduceString
 import CheckerSuite.Refute
 import CheckerSuite.SameTheorem
+import CheckerSuite.StatementElab
+import CheckerSuite.StatementTactic
 import CheckerSuite.Sorry
 import CheckerSuite.Universe
 import CheckerSuite.WithHelper

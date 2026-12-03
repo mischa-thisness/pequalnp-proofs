@@ -195,7 +195,7 @@ sys.stdout.reconfigure(encoding="utf-8"); sys.stderr.reconfigure(encoding="utf-8
 def clean(x):
     x = x if isinstance(x, str) else json.dumps(x)
     return "".join(c for c in x if c == "\n" or unicodedata.category(c) not in ("Cc", "Cf", "Zl", "Zp", "Co"))[:4000]
-# THE STATEMENT GUARD (the desk applies the same rule, site/desk/src/index.js statementWhy). Lean runs code while it
+# THE STATEMENT GUARD (the desk and the runner apply the same rule: site/desk/src/index.js and .github/scripts/outside-guard.mjs statementWhy). Lean runs code while it
 # elaborates a file, so a statement is written only when it is plainly ONE TERM: brackets nest and close (the skeleton
 # wraps it in parentheses, so it cannot end early); none of # " ` $ « » or a control character; no comment, no @[, no
 # char literal; no tactic block and no word that starts a command or runs code. Imports: PEqualNP or Mathlib modules.

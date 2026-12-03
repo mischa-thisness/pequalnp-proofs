@@ -878,3 +878,82 @@ import { parseLsTree, checkPr as checkPrLs } from './outside-guard.mjs';
     assert.match(check, /mkdir -p "\$\(dirname "\$W\/base\/\$file"\)"\n\s+install -m 0644/);
   });
 }
+
+// THE STATEMENT GUARD ON THE RUNNER (SEC-1): the desk's statement is judged by tools/pnp.sh's rule before anything is
+// written or built, for a posted statement and for a value step's statement with k put in.
+import { statementWhy, STATEMENT_FORBIDDEN } from './outside-guard.mjs';
+const STATEMENT_SAMPLES = [
+  ['True', null],
+  ['∀ n : ℕ, n + 0 = n', null],
+  ['Size.AtMost f 6 ∧\n  ¬ Size.AtMost f (6 - 1)', null],
+  ["∀ f' : ℕ → ℕ, f' 0 = f' 0", null],
+  ['∀ x : ℕ, x % 2 = 0 ∨ x % 2 = 1', null],
+  ['⟨1, 2⟩ = (⟨1, 2⟩ : ℕ × ℕ)', null],
+  ['(by exact True)', /contains the word by/],
+  ['by_elab return Expr.const `True []', /contains one of/],
+  ['by_elab pure (mkConst (Name.mkSimple (toString 1)))', /contains the word by_elab/],
+  ['(by run_tac pure ())', /contains the word by/],
+  ['type_of% 1 = Nat', /a term elaborator/],
+  ['IO.FS.writeFile x y = pure ()', /contains the word IO/],
+  ['Lean.Expr.const = Lean.Expr.const', /contains the word Lean/],
+  ['True ∧ "x" = "x"', /contains one of/],
+  ['«x» = 1', /contains one of/],
+  ['#[1] = #[1]', /contains one of/],
+  ['True -- a comment', /a comment or an attribute/],
+  ['True /- a comment -/', /a comment or an attribute/],
+  ["'a' = 'a'", /a character literal/],
+  ['(True', /do not close/],
+  ['True)', /do not nest/],
+  ['(True]', /do not nest/],
+  ['True‮', /control or format character/],
+  ['True\tTrue', /control or format character/],
+  ['', /empty/],
+  ['   ', /empty/],
+  ['x'.repeat(20001), /longer than 20000/],
+  [null, /empty/],
+];
+test('statement guard: plain terms pass, code and text are refused with the reason', () => {
+  for (const [s, want] of STATEMENT_SAMPLES) {
+    const why = statementWhy(s);
+    if (want === null) assert.equal(why, null, JSON.stringify(s));
+    else assert.match(String(why), want, JSON.stringify(s));
+  }
+});
+test('statement guard: a posted statement that is not plainly a term is refused before anything is written', () => {
+  for (const s of ['(by exact True)', 'by_elab pure (mkConst (Name.mkSimple (toString 1)))', 'unsafeBaseIO (pure True) = pure True', 'eval% 1 = 1']) {
+    assert.throws(() => checkGapKind(krow(undefined, { statement: s }), pick632, KF), /the statement of gap L-meta-632 is not plainly a Lean term/, s);
+    assert.throws(() => checkGapKind(krow(undefined, { statement: s, reductions: true }), pick632, RF(1), 'reduce'), /not plainly a Lean term/, s);
+  }
+  assert.throws(() => checkGapValue(vrow({ template: '(by exact @@VALUE@@ = @@VALUE@@)' }), pick700, VF(6), 'check'), /the statement of gap L-meta-700 is not plainly a Lean term \(contains the word by\)/);
+  assert.equal(checkGapKind(krow(undefined, { statement: '∀ n : ℕ, n + 0 = n' }), pick632, KF).statement, '∀ n : ℕ, n + 0 = n');
+});
+test('statement guard: the CLI writes no statement.txt for a refused statement', () => {
+  const d = mkdtemp(pj(tmpdir(), 'guard-stmt-')), gaps = pj(d, 'gaps.json'), out = pj(d, 'out');
+  try {
+    wf(gaps, JSON.stringify(krow(undefined, { statement: '(by exact True)' })));
+    mkdirSync(out);
+    const r = spawnSync(process.execPath, [fileURLToPath(new URL('./outside-guard.mjs', import.meta.url)), 'gap', gaps, 'L-meta-632', KF, out], { encoding: 'utf8' });
+    assert.equal(r.status, 1, r.stderr + r.stdout);
+    assert.match(r.stdout + r.stderr, /^REFUSED: the statement of gap L-meta-632 is not plainly a Lean term/m);
+    assert.throws(() => readFileSync(pj(out, 'statement.txt')));
+  } finally { rmSync(d, { recursive: true, force: true }); }
+});
+// PARITY with tools/pnp.sh: the same forbidden words, and its python `why` gives the same verdict on every sample.
+const PNP = readFileSync(fileURLToPath(new URL('../../tools/pnp.sh', import.meta.url)), 'utf8');
+test('statement guard: the forbidden words are tools/pnp.sh\'s, exactly', () => {
+  const m = /^FORBIDDEN = set\(\(([\s\S]*?)\)\.split\(\)\)$/m.exec(PNP);
+  assert.ok(m, 'tools/pnp.sh has no FORBIDDEN = set((...).split()) line');
+  const words = [...m[1].matchAll(/"([^"]*)"/g)].map((x) => x[1]).join('').split(/\s+/).filter(Boolean);
+  assert.deepEqual([...STATEMENT_FORBIDDEN].sort(), [...new Set(words)].sort());
+});
+const py = spawnSync('python3', ['-I', '-c', 'print(1)'], { encoding: 'utf8' });
+test('statement guard: tools/pnp.sh\'s python why gives the same verdict on every sample', { skip: (py.error || py.status !== 0) && 'python3 is not installed' }, () => {
+  const body = /^guard_py\(\) \{ cat <<'PY'\n([\s\S]*?)\nPY\n\}$/m.exec(PNP);
+  assert.ok(body, 'tools/pnp.sh has no guard_py heredoc');
+  const prog = `${body[1]}\nsamples = json.loads(sys.stdin.read())\nprint(json.dumps([why(s) for s in samples]))\n`;
+  const samples = [...STATEMENT_SAMPLES.map(([s]) => s), 'eval% 1 = 1', 'unsafeBaseIO (pure True) = pure True', '(by exact 6 = 6)'];
+  const r = spawnSync('python3', ['-I', '-X', 'utf8', '-c', prog], { input: JSON.stringify(samples), encoding: 'utf8' });
+  assert.equal(r.status, 0, r.stderr);
+  const theirs = JSON.parse(r.stdout);
+  samples.forEach((s, i) => assert.equal(statementWhy(s), theirs[i], JSON.stringify(s)));
+});

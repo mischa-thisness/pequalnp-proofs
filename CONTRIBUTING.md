@@ -72,7 +72,10 @@ A file that breaks one is refused, or waits for a person to read it.
    advisory.
 2. A second check is started by the maintainers from the base branch. It takes your one file as
    data, reads the statement from the desk's public list, and runs the checker of the base
-   branch. Its verdict is the one that counts.
+   branch. Its verdict is the one that counts. The statement is data too: before anything is
+   built, the check refuses one that is not plainly one Lean term (a tactic block, `by_elab`, a
+   `name%` elaborator, a literal or a word that runs code; the rule `tools/pnp.sh next` applies),
+   and the checker refuses such a statement again before elaborating it.
 3. On `ACCEPTED` the pull request is merged and the lemma is recorded as checked. Credit goes
    to the author of the pull request.
 

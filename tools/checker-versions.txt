@@ -3,3 +3,4 @@
 # A verdict records its checker_version (authoritative.yml: the OUTSIDE line and the check record), so this file maps it
 # to the exact checker. Versions before check-lean 7 were not recorded here; their verdicts carry no version.
 check-lean 7 lean/CheckLemma.lean=9a98de594702fb8ae7d3c1169258088181c6ef9012a32114b7beb568ef5a9b30 tools/check-lean.mjs=070aee6047bf128a22d5a4dd1d2607e746c22faa40d76d33efc8866085d9ee83
+check-lean 8 lean/CheckLemma.lean=15c1e7d0c9b1b03b0ee72a46c5a12a9feffe56013f0be249915010d05d5bdc95 tools/check-lean.mjs=80f91e4a0e09870f0f9a5526a3df2daa6afafd51f6a81b4a15ac9756890fe168
